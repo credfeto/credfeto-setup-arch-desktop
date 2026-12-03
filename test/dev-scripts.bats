@@ -684,6 +684,16 @@ assert_unswitched_copy_removed() {
     assert_fake_called "^sudo rm -rf ${DEV_SCRIPTS_LIB_DIR}-[0-9]{8}T[0-9]{6}\\.[0-9]+Z\$"
 }
 
+# Runs dev-scripts with no run lock made first, so a test can fail a step of
+# making it.
+# Usage: run_with_lock_step_failing <tool-name> <grep -E pattern>
+run_with_lock_step_failing() {
+    add_fake_dev_script
+    fail_tool_for "$1" "$2"
+
+    run_dev_scripts_against_fake_repo
+}
+
 # Makes the run lock, then runs dev-scripts against the fake repo with one
 # fixture script, failing the one call of the given tool matching the given
 # grep -E pattern, as fail_tool_for does. The caller
@@ -692,23 +702,9 @@ assert_unswitched_copy_removed() {
 # tests' runs is flagged (SC2030/SC2031).
 # Usage: run_with_lib_step_failing <tool-name> <grep -E pattern>
 run_with_lib_step_failing() {
-    add_fake_dev_script
-    LIB_PARENT="$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
-    mkdir -p "${LIB_PARENT}"
+    mkdir -p "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
     : > "$(dev_scripts_lock_file)"
-    fail_tool_for "$1" "$2"
-
-    run_dev_scripts_against_fake_repo
-}
-
-# As run_with_lib_step_failing, but with no run lock made first, so a test
-# can fail a step of making it.
-# Usage: run_with_lock_step_failing <tool-name> <grep -E pattern>
-run_with_lock_step_failing() {
-    add_fake_dev_script
-    fail_tool_for "$1" "$2"
-
-    run_dev_scripts_against_fake_repo
+    run_with_lock_step_failing "$1" "$2"
 }
 
 @test "dev-scripts fails, naming the lock, when creating the run lock fails" {
