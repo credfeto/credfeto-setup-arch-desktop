@@ -75,18 +75,72 @@ clear_git_repository_env() {
 # GIT_CONFIG_PARAMETERS. git lists the first and the last as repository
 # variables, so clear_git_repository_env has cleared them by now, and the
 # numbered ones are not read without the count.
+#
+# A caller's GIT_CONFIG_NOSYSTEM makes git skip whatever GIT_CONFIG_SYSTEM
+# names, so a test that points it at a file of its own would find that file
+# unread. It is cleared here, after clear_git_repository_env, because
+# test-helper.bats uses it as a name near the helper's own that must still
+# send the load to git.
 isolate_git_config() {
     local _var
     for _var in "${ISOLATED_GIT_CONFIG_VARS[@]}"; do
         export "${_var}=/dev/null"
     done
+    unset GIT_CONFIG_NOSYSTEM
 }
 
-# Both run while the helper loads, which is before any test or setup can run
+# Clears the git settings of whoever runs the suite that git takes from the
+# environment rather than from a config file. An identity or a date in
+# GIT_AUTHOR_* or GIT_COMMITTER_* overrides the one a test's repository
+# gives, and a date git cannot read stops every commit. GIT_TRACE* writes
+# git's trace to stderr, which tests assert empty. GIT_TEMPLATE_DIR names the
+# templates git init copies, so a hook or an info/exclude there would run in,
+# or ignore files of, every scratch repository; without it git copies the
+# templates it was installed with, as it does in CI. None of these is a
+# variable git lists for clear_git_repository_env, and they are cleared
+# before it runs so that a caller's trace is not written by the git it asks.
+clear_git_caller_env() {
+    local _var
+    # Sorted alphabetically.
+    for _var in "${!GIT_AUTHOR_@}" "${!GIT_COMMITTER_@}" GIT_TEMPLATE_DIR "${!GIT_TRACE@}"; do
+        unset "${_var}"
+    done
+}
+
+# Clears the rest of the caller's environment that changes what the code
+# under test does whatever a test sets up. LC_ALL=C gives every program its
+# untranslated messages and byte-order sorting, as CI has, since tests match
+# English messages; C is the one locale every system has. BASH_ENV is a file
+# every non-interactive bash sources first, and every script under test is
+# one. XDG_CONFIG_HOME would point git at the caller's global ignore and
+# attributes files, which a scratch HOME does not hide; a suite that needs
+# one sets its own in setup, which runs after this.
+clear_caller_env() {
+    export LC_ALL=C
+    # Sorted alphabetically.
+    unset BASH_ENV XDG_CONFIG_HOME
+}
+
+# All run while the helper loads, which is before any test or setup can run
 # git. A suite that could not be cut off from its caller's repository must
 # not run, hence the exit: bats reports it as a failure of the whole file.
+clear_caller_env
+clear_git_caller_env
 clear_git_repository_env || exit 1
 isolate_git_config
+
+# Changes into a new directory under the test's own, and stops git looking
+# for a repository above the test's directory, for a test whose code under
+# test must find itself in no repository. BATS_TEST_TMPDIR sits under the
+# caller's TMPDIR, which may itself be inside a repository, as a checkout's
+# scratch directory is, and git would otherwise find that one. git does not
+# look in the ceiling directory itself, hence the subdirectory. Exported, so
+# the scripts under test get it too.
+enter_dir_in_no_repository() {
+    export GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}"
+    mkdir -p "${BATS_TEST_TMPDIR}/work"
+    cd "${BATS_TEST_TMPDIR}/work" || return 1
+}
 
 # Creates the directory the fakes live in, with their log and canned-output
 # directory, and puts it first on PATH. Whichever helper needs the directory
@@ -385,7 +439,11 @@ assert_dev_update_units_linked_to() {
 
 # Runs a command with the caller's tool settings cleared and a minimal PATH,
 # so the nvm, Go, bun or dotnet setup of whoever runs the suite cannot leak
-# into what the code under test produces. LINUX_DISTRIBUTION is cleared too:
+# into what the code under test produces. Go reads more than GOPATH from the
+# environment: a GOENV file of the caller's can set GOPATH itself, and a
+# GOFLAGS, GOROOT or GOTOOLCHAIN go cannot use makes every go command,
+# 55_go.sh's go env GOPATH included, fail or print to stderr.
+# LINUX_DISTRIBUTION is cleared too:
 # a shell that has loaded 00_shell-options.sh exports it, and 85_pacman.sh
 # does nothing without it. So is CREDFETO_TEST_ROOT, so a section reads this
 # machine's own system files unless the test names a stand-in root itself.
@@ -404,7 +462,9 @@ run_with_clean_tool_env() {
         echo "run_with_clean_tool_env: HOME (${HOME}) is not under the test's temporary directory" >&2
         return 1
     fi
-    env -u NVM_DIR -u GOPATH -u BUN_INSTALL -u DOTNET_NOLOGO -u DOTNET_ROOT -u LINUX_DISTRIBUTION -u CREDFETO_TEST_ROOT \
+    # Grouped by tool (nvm, Go, bun, dotnet, then this repo's own), in the
+    # order the comment above names them.
+    env -u NVM_DIR -u GOENV -u GOFLAGS -u GOPATH -u GOROOT -u GOTOOLCHAIN -u BUN_INSTALL -u DOTNET_NOLOGO -u DOTNET_ROOT -u LINUX_DISTRIBUTION -u CREDFETO_TEST_ROOT \
         XDG_CONFIG_HOME="${HOME}/.config" XDG_DATA_HOME="${HOME}/.local/share" \
         XDG_STATE_HOME="${HOME}/.local/state" XDG_CACHE_HOME="${HOME}/.cache" \
         PATH=/usr/bin:/bin "$@"

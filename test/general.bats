@@ -23,7 +23,10 @@ setup() {
 }
 
 @test "mkrelease dies when not in a git repository" {
-    cd "${BATS_TEST_TMPDIR}"
+    # Stands in for a repository above the test's directory, such as the
+    # checkout whoever runs the suite has TMPDIR in.
+    git init --quiet "${BATS_TEST_TMPDIR}"
+    enter_dir_in_no_repository
     run "${GENERAL_DIR}/mkrelease" 1.2.3
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Not in a git repository"* ]]

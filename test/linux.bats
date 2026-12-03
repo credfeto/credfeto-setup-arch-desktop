@@ -43,6 +43,22 @@ setup() {
     unset XDG_CONFIG_HOME
     export XDG_RUNTIME_DIR="${BATS_TEST_TMPDIR}/run"
     mkdir -p "${XDG_RUNTIME_DIR}"
+    # A caller's DEV_REFERENCE_DIR would make dev-install refuse to run and
+    # send every step elsewhere, and a caller's DEV_UPDATE_LOCKED=1, which
+    # dev-update gives the run it starts under the lock, would make it skip
+    # the lock. A test that wants either sets it on its own call. Sorted
+    # alphabetically.
+    unset DEV_REFERENCE_DIR DEV_UPDATE_LOCKED
+}
+
+# Runs the one test of this file with the given name in a bats of its own,
+# started with the given VAR=value settings as a caller of the suite might
+# have them, so a test can show setup keeps them out of that test.
+# Usage: run_this_suites_test_with <test-name> [<VAR=value> ...]
+run_this_suites_test_with() {
+    local _name="$1"
+    shift
+    run env "$@" bats --filter "^${_name}\$" "${BATS_TEST_FILENAME}"
 }
 
 # Fakes systemctl so `is-active` succeeds only for the given unit (pass
@@ -494,6 +510,20 @@ EOF
     grep -qF "dev-update is already running" "${BATS_TEST_TMPDIR}/nested.out"
     run grep -qF "Running " "${BATS_TEST_TMPDIR}/nested.out"
     [ "${status}" -eq 1 ]
+}
+
+@test "the lock tests pass when whoever runs the suite has DEV_UPDATE_LOCKED=1 set" {
+    run_this_suites_test_with "dev-update exits 0 without doing anything while another run holds the lock" DEV_UPDATE_LOCKED=1
+    [ "${status}" -eq 0 ]
+    [ "${lines[0]}" = "1..1" ]
+    [[ "${lines[1]}" == "ok 1 "* ]]
+}
+
+@test "the dev-install tests pass when whoever runs the suite has DEV_REFERENCE_DIR set" {
+    run_this_suites_test_with "dev-install creates the reference tree, clones every repo over SSH, then installs" DEV_REFERENCE_DIR="${BATS_TEST_TMPDIR}/callers-reference"
+    [ "${status}" -eq 0 ]
+    [ "${lines[0]}" = "1..1" ]
+    [[ "${lines[1]}" == "ok 1 "* ]]
 }
 
 @test "dev-update does not pass the lock file descriptor on to the steps it runs" {

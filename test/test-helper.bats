@@ -3,7 +3,9 @@
 # clears the variables that name a git repository, so a suite started from a
 # git hook works on its own scratch repositories, and points git at no global
 # and no system config, so no suite reads the git settings of whoever runs it
-# or of the machine. Its run_with_clean_tool_env
+# or of the machine. It also clears the caller's git identity, trace and
+# template settings, BASH_ENV and XDG_CONFIG_HOME, and sets the C locale.
+# Its run_with_clean_tool_env
 # is what every suite that sources a bash.bashrc.d section relies on to keep
 # the settings of whoever runs the suite out of the result and what the code
 # creates out of their home.
@@ -306,6 +308,22 @@ decoy.parameter seen" ]
     [ -z "${stderr}" ]
 }
 
+@test "loading test_helper clears a caller's GIT_CONFIG_NOSYSTEM, so git reads the system config a test points it at" {
+    local _system="${BATS_TEST_TMPDIR}/tests/etc-gitconfig"
+    write_decoy_git_config "${_system}" system
+
+    # Precondition: left to itself, git skips the file a test names.
+    run env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="${_system}" git -C "${BATS_TEST_TMPDIR}" config --get-regexp '^decoy\.'
+    [ "${status}" -eq 1 ]
+    [ -z "${output}" ]
+
+    # shellcheck disable=SC2016 # expanded by the bash that loads test_helper
+    run_after_loading_test_helper_afresh 'GIT_CONFIG_SYSTEM="${BATS_TEST_TMPDIR}/tests/etc-gitconfig" '"${DECOY_SETTINGS_SEEN}" GIT_CONFIG_NOSYSTEM=1
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "decoy.system seen" ]
+    [ -z "${stderr}" ]
+}
+
 @test "a script a test runs after test_helper loads inherits the config isolation" {
     # A script under test is a process of its own, as this one is, and the
     # git it runs must read no more than the git of the test does.
@@ -325,12 +343,115 @@ EOF
 system=/dev/null" ]
 }
 
+@test "loading test_helper clears the caller's git identity, trace and template settings without starting git" {
+    # The fake lists nothing, so the load would stop if git were asked.
+    setup_fake_bin git
+    load_test_helper_afresh GIT_AUTHOR_NAME=Caller GIT_AUTHOR_EMAIL=caller@example.com GIT_AUTHOR_DATE=bogus \
+        GIT_COMMITTER_NAME=Caller GIT_COMMITTER_EMAIL=caller@example.com GIT_COMMITTER_DATE=bogus \
+        GIT_TRACE=1 GIT_TRACE_PACKET=1 GIT_TEMPLATE_DIR="${BATS_TEST_TMPDIR}/templates" \
+        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    [ "${status}" -eq 0 ]
+    assert_loaded_with_only_the_config_isolation_set
+    [ -z "${stderr}" ]
+    [ ! -s "${FAKE_BIN_LOG}" ]
+}
+
+@test "a commit made after test_helper loads takes the repository's identity and runs none of the caller's template hooks" {
+    local _templates="${BATS_TEST_TMPDIR}/callers-templates" _repo="${BATS_TEST_TMPDIR}/repo"
+    mkdir -p "${_templates}/hooks"
+    printf '#!/bin/sh\necho "caller hook ran" >&2\nexit 1\n' > "${_templates}/hooks/pre-commit"
+    chmod +x "${_templates}/hooks/pre-commit"
+    # Grouped as test_helper clears them: identity, then trace, then templates.
+    local -a _caller=(GIT_AUTHOR_NAME=Caller GIT_AUTHOR_EMAIL=caller@example.com GIT_AUTHOR_DATE=bogus
+        GIT_COMMITTER_NAME=Caller GIT_COMMITTER_EMAIL=caller@example.com GIT_COMMITTER_DATE=bogus
+        GIT_TRACE=1 GIT_TEMPLATE_DIR="${_templates}")
+    local _script
+    printf -v _script 'git init --quiet %q && git -C %q -c user.name=Repo -c user.email=repo@example.com commit --quiet --allow-empty -m first && git -C %q log --format="%%an %%cn"' \
+        "${_repo}" "${_repo}" "${_repo}"
+
+    # Precondition: left to itself, git takes all of them from the caller.
+    run --separate-stderr env "${_caller[@]}" bash -c "${_script}"
+    [ "${status}" -ne 0 ]
+    rm -rf "${_repo}"
+
+    run_after_loading_test_helper_afresh "${_script}" "${_caller[@]}"
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "Repo Repo" ]
+    [ -z "${stderr}" ]
+}
+
+@test "loading test_helper gives the code under test the C locale whatever locale the caller has" {
+    # Read from a process of its own, as a script under test is, so the
+    # setting is seen to be exported. A caller with only LANG set starts it
+    # with no LC_ALL at all.
+    local _given
+    for _given in LC_ALL=de_DE.UTF-8 "-u LC_ALL"; do
+        # shellcheck disable=SC2086 # the -u form is two words on purpose
+        run_after_loading_test_helper_afresh 'env' ${_given} LANG=de_DE.UTF-8
+        [ "${status}" -eq 0 ]
+        grep -qx 'LC_ALL=C' <<< "${output}"
+    done
+}
+
+@test "loading test_helper clears a BASH_ENV the caller sets, so no script under test sources it" {
+    local _sourced="${BATS_TEST_TMPDIR}/bash-env"
+    printf 'echo "caller BASH_ENV sourced"\n' > "${_sourced}"
+
+    # Precondition: a non-interactive bash sources it.
+    run env BASH_ENV="${_sourced}" bash -c 'echo ran'
+    [ "${output}" = "caller BASH_ENV sourced
+ran" ]
+
+    run_after_loading_test_helper_afresh 'bash -c "echo ran"' BASH_ENV="${_sourced}"
+    [ "${status}" -eq 0 ]
+    # Once, by the bash that loads test_helper, before the load could clear it.
+    [ "${output}" = "caller BASH_ENV sourced
+ran" ]
+}
+
+@test "git uses none of the caller's global ignore and attributes after test_helper loads" {
+    local _xdg="${BATS_TEST_TMPDIR}/callers-config" _repo="${BATS_TEST_TMPDIR}/repo"
+    mkdir -p "${_xdg}/git"
+    printf '*.cs\n' > "${_xdg}/git/ignore"
+    printf '*.cs diff=decoy\n' > "${_xdg}/git/attributes"
+    git init --quiet "${_repo}"
+    local _script
+    printf -v _script 'git -C %q check-ignore -q x.cs; echo "ignored=$?"; git -C %q check-attr diff -- x.cs' "${_repo}" "${_repo}"
+
+    # Precondition: git reads both from under the caller's XDG_CONFIG_HOME.
+    run env XDG_CONFIG_HOME="${_xdg}" bash -c "${_script}"
+    [ "${output}" = "ignored=0
+x.cs: diff: decoy" ]
+
+    run_after_loading_test_helper_afresh "${_script}" XDG_CONFIG_HOME="${_xdg}"
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "ignored=1
+x.cs: diff: unspecified" ]
+}
+
+@test "enter_dir_in_no_repository leaves git finding no repository above the test's directory" {
+    git init --quiet "${BATS_TEST_TMPDIR}"
+    mkdir -p "${BATS_TEST_TMPDIR}/work"
+
+    # Precondition: git finds the repository the test's directory is in.
+    run git -C "${BATS_TEST_TMPDIR}/work" rev-parse --show-toplevel
+    [ "${status}" -eq 0 ]
+
+    enter_dir_in_no_repository
+    [ "${PWD}" = "${BATS_TEST_TMPDIR}/work" ]
+    run git rev-parse --show-toplevel
+    [ "${status}" -ne 0 ]
+    # A script under test gets the ceiling as well.
+    run bash -c 'git rev-parse --show-toplevel'
+    [ "${status}" -ne 0 ]
+}
+
 @test "run_with_clean_tool_env clears the caller's tool settings and gives the command a minimal PATH" {
-    NVM_DIR=/caller/nvm GOPATH=/caller/go BUN_INSTALL=/caller/bun DOTNET_NOLOGO=caller DOTNET_ROOT=/caller/dotnet LINUX_DISTRIBUTION=caller CREDFETO_TEST_ROOT=/caller/root \
+    NVM_DIR=/caller/nvm GOENV=/caller/go/env GOFLAGS=-caller GOPATH=/caller/go GOROOT=/caller/goroot GOTOOLCHAIN=caller BUN_INSTALL=/caller/bun DOTNET_NOLOGO=caller DOTNET_ROOT=/caller/dotnet LINUX_DISTRIBUTION=caller CREDFETO_TEST_ROOT=/caller/root \
         run run_with_clean_tool_env env
     [ "${status}" -eq 0 ]
     grep -qx 'PATH=/usr/bin:/bin' <<< "${output}"
-    run ! grep -E '^(NVM_DIR|GOPATH|BUN_INSTALL|DOTNET_NOLOGO|DOTNET_ROOT|LINUX_DISTRIBUTION|CREDFETO_TEST_ROOT)=' <<< "${output}"
+    run ! grep -E '^(NVM_DIR|GOENV|GOFLAGS|GOPATH|GOROOT|GOTOOLCHAIN|BUN_INSTALL|DOTNET_NOLOGO|DOTNET_ROOT|LINUX_DISTRIBUTION|CREDFETO_TEST_ROOT)=' <<< "${output}"
 }
 
 @test "run_with_clean_tool_env points the XDG base directories at the test's HOME, whatever the caller has them set to" {
