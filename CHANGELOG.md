@@ -155,7 +155,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Test helper ensure_fake_bin_dir keeps empty PATH entries
 - Documented why the SSH key server URL uses the full host name
 - Bats tests no longer skip; missing prerequisites fail naming them and root guards use fakes
-- Bats suites pin git templates, locale, Go, dotnet and other machine state (#88)
+- Bats suites pin git, locale, shell, XDG, Go and dotnet machine state, guarded by tests (#88)
 ### Deprecated
 ### Removed
 - Removed yay and paru AUR helpers from install script; direct AUR package installs are prohibited
