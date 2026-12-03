@@ -315,6 +315,55 @@ refute_fake_called() {
     ! grep -qE "$1" "${FAKE_BIN_LOG}"
 }
 
+# Replaces each named tool with one that logs "<tool> <arguments>" to
+# $FAKE_BIN_LOG, exits 1 when that line matches the grep -E pattern in
+# $FAKE_TOOL_FAIL (read when the tool runs, so a test sets it before the
+# run), and runs the real tool otherwise. Unlike a read-only directory or
+# file, which root writes all the same, it fails exactly the one step for
+# every account, so a test needs no root guard.
+# Usage: fake_failing_tools <tool-name> [<tool-name> ...]
+fake_failing_tools() {
+    ensure_fake_bin_dir
+    local _tool _real
+    for _tool in "$@"; do
+        if ! _real="$(PATH="${PATH#"${FAKE_BIN_DIR}:"}" type -P "${_tool}")"; then
+            echo "fake_failing_tools: ${_tool} is not installed" >&2
+            return 1
+        fi
+        replace_fake "${_tool}" <<EOF
+#!/bin/sh
+printf '%s %s\n' "${_tool}" "\$*" >> "\${FAKE_BIN_LOG}"
+if [ -n "\${FAKE_TOOL_FAIL:-}" ] && printf '%s %s\n' "${_tool}" "\$*" | grep -qE "\${FAKE_TOOL_FAIL}"; then
+    exit 1
+fi
+exec "${_real}" "\$@"
+EOF
+    done
+}
+
+# Fails, naming the command as a missing prerequisite, when it is not on
+# PATH. For a test that needs a real tool no fake can stand in for: a
+# machine without it fails the test rather than skipping it unnoticed.
+# Usage: require_command <command>
+require_command() {
+    command -v "$1" > /dev/null && return 0
+    echo "missing prerequisite: $1 is not installed" >&2
+    return 1
+}
+
+# Fails, naming the prerequisite, when none of the given files exists, as
+# require_command does for a command.
+# Usage: require_file <prerequisite-name> <file> [<file> ...]
+require_file() {
+    local _name="$1" _file
+    shift
+    for _file in "$@"; do
+        [ -f "${_file}" ] && return 0
+    done
+    echo "missing prerequisite: ${_name} (none of: $*)" >&2
+    return 1
+}
+
 # Prints the line number of the first fake log line matching the given
 # grep -E pattern.
 # Usage: log_line_of <pattern>

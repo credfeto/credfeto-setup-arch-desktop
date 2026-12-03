@@ -602,3 +602,39 @@ EOF
     [ "${stderr}" = "write_fake_script: the script for bats-replaced-tool does not start with a #! line" ]
     [ ! -e "${FAKE_BIN_DIR}/bats-replaced-tool" ]
 }
+
+@test "require_command passes for a command on PATH and fails, naming the missing prerequisite, for one that is not" {
+    require_command sh
+
+    run --separate-stderr require_command bats-no-such-command
+    [ "${status}" -eq 1 ]
+    [ "${stderr}" = "missing prerequisite: bats-no-such-command is not installed" ]
+}
+
+@test "require_file passes when any of the files exists and fails, naming the missing prerequisite, when none does" {
+    : > "${BATS_TEST_TMPDIR}/present"
+    require_file thing "${BATS_TEST_TMPDIR}/absent" "${BATS_TEST_TMPDIR}/present"
+
+    run --separate-stderr require_file thing "${BATS_TEST_TMPDIR}/absent" "${BATS_TEST_TMPDIR}/also-absent"
+    [ "${status}" -eq 1 ]
+    [ "${stderr}" = "missing prerequisite: thing (none of: ${BATS_TEST_TMPDIR}/absent ${BATS_TEST_TMPDIR}/also-absent)" ]
+}
+
+@test "fake_failing_tools fails only the call matching FAKE_TOOL_FAIL, runs the real tool for the rest, and logs each" {
+    fake_failing_tools touch
+    export FAKE_TOOL_FAIL="^touch ${BATS_TEST_TMPDIR}/refused\$"
+
+    run touch "${BATS_TEST_TMPDIR}/refused"
+    [ "${status}" -eq 1 ]
+    [ ! -e "${BATS_TEST_TMPDIR}/refused" ]
+    touch "${BATS_TEST_TMPDIR}/allowed"
+    [ -f "${BATS_TEST_TMPDIR}/allowed" ]
+    assert_fake_called "^touch ${BATS_TEST_TMPDIR}/refused\$"
+    assert_fake_called "^touch ${BATS_TEST_TMPDIR}/allowed\$"
+}
+
+@test "fake_failing_tools fails, naming the tool, when it is not installed" {
+    run --separate-stderr fake_failing_tools bats-no-such-command
+    [ "${status}" -eq 1 ]
+    [ "${stderr}" = "fake_failing_tools: bats-no-such-command is not installed" ]
+}
