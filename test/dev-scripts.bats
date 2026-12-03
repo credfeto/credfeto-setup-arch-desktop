@@ -798,7 +798,7 @@ run_with_lib_step_failing() {
     run_with_lib_step_failing mkdir "^mkdir -p $(dirname "${DEV_SCRIPTS_LIB_DIR}")\$"
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
-    [[ "${output}" == *"Failed to create ${LIB_PARENT}"* ]]
+    [[ "${output}" == *"Failed to create $(dirname "${DEV_SCRIPTS_LIB_DIR}")"* ]]
 }
 
 @test "dev-scripts fails, naming the folder, when creating the new copy fails" {
