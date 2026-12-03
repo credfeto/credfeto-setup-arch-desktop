@@ -10,10 +10,16 @@ QUERYDB="${DB_DIR}/querydb"
 
 setup() {
     # Isolate from the real machine's ~/.database and any ancestor .database
-    # files - dbenv/querydb both walk up from PWD and read ~/.database.
+    # files - dbenv/querydb both walk up from PWD and read ~/.database. The
+    # walk stops at the first .database it finds, so an empty one where the
+    # tests start keeps it from reaching one above the test's directory.
     export HOME="${BATS_TEST_TMPDIR}/home"
-    mkdir -p "${HOME}"
-    cd "${BATS_TEST_TMPDIR}" || exit
+    mkdir -p "${HOME}" "${BATS_TEST_TMPDIR}/work"
+    : > "${BATS_TEST_TMPDIR}/work/.database"
+    cd "${BATS_TEST_TMPDIR}/work" || exit
+    # querydb writes its log here, so not over the caller's own.
+    export XDG_RUNTIME_DIR="${BATS_TEST_TMPDIR}/runtime"
+    mkdir -p "${XDG_RUNTIME_DIR}"
 }
 
 # Runs dbappsettings over a project with an existing appsettings-local.json,
@@ -140,12 +146,27 @@ assert_local_appsettings_kept() {
     [[ "${output}" == *"SERVER not set"* ]]
 }
 
-@test "querydb warns where its full log is when it fails" {
-    export XDG_RUNTIME_DIR="${BATS_TEST_TMPDIR}"
+@test "querydb warns where its full log is when it fails, under the test's runtime directory whatever the caller's is" {
     run "${QUERYDB}"
     [ "${status}" -eq 1 ]
-    [[ "${output}" == *"⚠ (full log: ${BATS_TEST_TMPDIR}/testdb-last.log)"* ]]
-    [[ "$(cat "${BATS_TEST_TMPDIR}/testdb-last.log")" == *"SERVER not set"* ]]
+    [[ "${output}" == *"⚠ (full log: ${BATS_TEST_TMPDIR}/runtime/testdb-last.log)"* ]]
+    [[ "$(cat "${BATS_TEST_TMPDIR}/runtime/testdb-last.log")" == *"SERVER not set"* ]]
+}
+
+@test "querydb reads no .database above the directory the tests start in" {
+    # Stands in for one in a directory above the test's, such as the
+    # checkout whoever runs the suite has TMPDIR in.
+    printf 'SERVER=caller\nDB=caller\nUSER=caller\nPASSWORD=caller\n' > "${BATS_TEST_TMPDIR}/.database"
+    run "${QUERYDB}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"SERVER not set"* ]]
+}
+
+@test "dbenv reads no .database above the directory the tests start in" {
+    printf 'SERVER=caller\nDB=caller\nUSER=caller\nPASSWORD=caller\n' > "${BATS_TEST_TMPDIR}/.database"
+    run "${DBENV}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"--server not specified"* ]]
 }
 
 @test "querydb dies when DB is not set" {
