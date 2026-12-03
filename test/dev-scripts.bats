@@ -308,13 +308,12 @@ EOF
     [ ! -e "${DEV_SCRIPTS_BIN_DIR}/dbtool-config" ]
 }
 
-@test "dev-scripts links still run once the source checkout is unreadable" {
-    [ "$(id -u)" -ne 0 ] || skip "root can read an unreadable directory"
+@test "dev-scripts links still run once the source checkout is gone" {
     add_fake_lib_script dbtool
 
     run_dev_scripts_against_fake_repo
     [ "${status}" -eq 0 ]
-    chmod 000 "${FAKE_SCRIPTS_REPO}"
+    rm -rf "${FAKE_SCRIPTS_REPO}"
 
     run "${DEV_SCRIPTS_BIN_DIR}/dbtool"
     [ "${status}" -eq 0 ]
@@ -630,26 +629,13 @@ OTHER_CHECKOUT_SCRIPTS="other-checkout/credfeto-setup-arch-desktop/settings/scri
     [ "${first_count}" -eq "${second_count}" ]
 }
 
-# Puts a fake sudo first on PATH that exits 1 when its first argument (the
-# wrapped command) is the given name, and exits 0 without doing anything
-# otherwise, then makes DEV_SCRIPTS_BIN_DIR read-only so dev-scripts routes
-# its changes through sudo. Lets a test fail exactly one dev_scripts_sudo
-# step without any real root/sudo.
-# Usage: fail_sudo_for <command-name>
-fail_sudo_for() {
-    replace_fake sudo <<EOF
-#!/bin/sh
-[ "\$1" = "$1" ] && exit 1
-exit 0
-EOF
-    chmod 555 "${DEV_SCRIPTS_BIN_DIR}"
-}
-
-teardown() {
-    # Restored so bats can clean up a bin dir or fake repo a test locked down.
-    chmod 755 "${DEV_SCRIPTS_BIN_DIR}" 2>/dev/null || true
-    chmod 755 "${FAKE_SCRIPTS_REPO}" 2>/dev/null || true
-    chmod 755 "$(dirname "${DEV_SCRIPTS_LIB_DIR}")" 2>/dev/null || true
+# Fails the one call of the given tool matching the given grep -E pattern,
+# as fake_failing_tools does, so a test fails exactly one step dev-scripts
+# runs itself in the folders it can write, for every account, root included.
+# Usage: fail_tool_for <tool-name> <grep -E pattern>
+fail_tool_for() {
+    fake_failing_tools "$1"
+    export FAKE_TOOL_FAIL="$2"
 }
 
 # A single executable fixture script in the fake repo, so the link step has
@@ -661,9 +647,8 @@ add_fake_dev_script() {
 }
 
 @test "dev-scripts fails, naming the bin dir, when creating it fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     add_fake_dev_script
-    fail_sudo_for install
+    fail_tool_for install "^install -d -m 755 ${DEV_SCRIPTS_BIN_DIR}\$"
 
     run_dev_scripts_against_fake_repo
     [ "${status}" -eq 1 ]
@@ -672,9 +657,8 @@ add_fake_dev_script() {
 }
 
 @test "dev-scripts fails, naming the link, when linking a script fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     add_fake_dev_script
-    fail_sudo_for ln
+    fail_tool_for ln "^ln -sf .* ${DEV_SCRIPTS_BIN_DIR}/dbtool\$"
 
     run_dev_scripts_against_fake_repo
     [ "${status}" -eq 1 ]
@@ -683,10 +667,9 @@ add_fake_dev_script() {
 }
 
 @test "dev-scripts fails, naming the link, when removing a stale symlink fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     add_fake_dev_script
     ln -s "${FAKE_SCRIPTS_REPO}/settings/scripts/db/no-longer-here" "${DEV_SCRIPTS_BIN_DIR}/no-longer-here"
-    fail_sudo_for rm
+    fail_tool_for rm "^rm -f ${DEV_SCRIPTS_BIN_DIR}/no-longer-here\$"
 
     run_dev_scripts_against_fake_repo
     [ "${status}" -eq 1 ]
@@ -701,41 +684,31 @@ assert_unswitched_copy_removed() {
     assert_fake_called "^sudo rm -rf ${DEV_SCRIPTS_LIB_DIR}-[0-9]{8}T[0-9]{6}\\.[0-9]+Z\$"
 }
 
-# Makes the folder holding DEV_SCRIPTS_LIB_DIR read-only, so dev-scripts
-# routes every change it makes there through the fake sudo, which runs
-# nothing and fails the command line matching FAKE_SUDO_FAIL, then runs
-# dev-scripts against the fake repo with one fixture script. The run lock is
-# made first, as the fake sudo would not create it. The caller
+# Runs dev-scripts with no run lock made first, so a test can fail a step of
+# making it.
+# Usage: run_with_lock_step_failing <tool-name> <grep -E pattern>
+run_with_lock_step_failing() {
+    add_fake_dev_script
+    fail_tool_for "$1" "$2"
+
+    run_dev_scripts_against_fake_repo
+}
+
+# Makes the run lock, then runs dev-scripts against the fake repo with one
+# fixture script, failing the one call of the given tool matching the given
+# grep -E pattern, as fail_tool_for does. The caller
 # asserts on the run in its own @test body: shellcheck treats each body as
 # a subshell, so reading status or output in a helper defined after other
 # tests' runs is flagged (SC2030/SC2031).
-# Usage: run_with_lib_step_failing <grep -E pattern>
+# Usage: run_with_lib_step_failing <tool-name> <grep -E pattern>
 run_with_lib_step_failing() {
-    add_fake_dev_script
-    LIB_PARENT="$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
-    mkdir -p "${LIB_PARENT}"
-    : > "$(dev_scripts_lock_file)"
-    chmod 555 "${LIB_PARENT}"
-    export FAKE_SUDO_FAIL="$1"
-
-    run_dev_scripts_against_fake_repo
-}
-
-# As run_with_lib_step_failing, but with no run lock made first, so a test
-# can fail a step of making it; with no pattern, no sudo call fails.
-# Usage: run_with_lock_step_failing [<grep -E pattern>]
-run_with_lock_step_failing() {
-    add_fake_dev_script
     mkdir -p "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
-    chmod 555 "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
-    export FAKE_SUDO_FAIL="${1:-}"
-
-    run_dev_scripts_against_fake_repo
+    : > "$(dev_scripts_lock_file)"
+    run_with_lock_step_failing "$1" "$2"
 }
 
 @test "dev-scripts fails, naming the lock, when creating the run lock fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lock_step_failing '^touch '
+    run_with_lock_step_failing touch "^touch $(dev_scripts_lock_file)\$"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create $(dev_scripts_lock_file)"* ]]
     [[ "${output}" != *"Copying dev scripts"* ]]
@@ -743,8 +716,7 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the lock, when making the run lock readable fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lock_step_failing '^chmod 0644 '
+    run_with_lock_step_failing chmod "^chmod 0644 $(dev_scripts_lock_file)\$"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create $(dev_scripts_lock_file)"* ]]
     [[ "${output}" != *"Copying dev scripts"* ]]
@@ -752,12 +724,14 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the lock and changing nothing, when the run lock cannot be opened" {
-    [ "$(id -u)" -ne 0 ] || skip "root can read a file with no permissions"
-    mkdir -p "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
-    : > "$(dev_scripts_lock_file)"
-    chmod 000 "$(dev_scripts_lock_file)"
+    add_fake_dev_script
+    prepare_fake_repo
+    # A touch and a chmod that report success but make nothing, so the lock
+    # dev-scripts goes on to open is missing, for every account.
+    setup_fake_bin touch chmod
 
-    run_with_lock_step_failing
+    run "${FAKE_SCRIPTS_REPO}/install.d/dev-scripts"
+    assert_fake_called "^touch $(dev_scripts_lock_file)\$"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to open $(dev_scripts_lock_file)"* ]]
     [[ "${output}" != *"Copying dev scripts"* ]]
@@ -821,16 +795,14 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the folder, when creating the lib folder's parent fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^mkdir -p '
+    run_with_lib_step_failing mkdir "^mkdir -p $(dirname "${DEV_SCRIPTS_LIB_DIR}")\$"
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
-    [[ "${output}" == *"Failed to create ${LIB_PARENT}"* ]]
+    [[ "${output}" == *"Failed to create $(dirname "${DEV_SCRIPTS_LIB_DIR}")"* ]]
 }
 
 @test "dev-scripts fails, naming the folder, when creating the new copy fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^mkdir -m 755 '
+    run_with_lib_step_failing mkdir "^mkdir -m 755 ${DEV_SCRIPTS_LIB_DIR}-"
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to create ${DEV_SCRIPTS_LIB_DIR}-"* ]]
@@ -838,8 +810,7 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the folder, when creating a folder in the copy fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^install -d '
+    run_with_lib_step_failing install "^install -d -m 755 ${DEV_SCRIPTS_LIB_DIR}-"
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to create ${DEV_SCRIPTS_LIB_DIR}-"*"/lib"* ]]
@@ -847,16 +818,15 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts warns, still failing, when removing an unfinished copy fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^(install -d |rm -rf )'
+    # The removal always goes through the fake sudo.
+    FAKE_SUDO_FAIL='^rm -rf ' run_with_lib_step_failing install "^install -d -m 755 ${DEV_SCRIPTS_LIB_DIR}-"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create ${DEV_SCRIPTS_LIB_DIR}-"*"/lib"* ]]
     [[ "${output}" == *"Failed to remove the unfinished copy ${DEV_SCRIPTS_LIB_DIR}-"* ]]
 }
 
 @test "dev-scripts fails, naming the file, when copying a file fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^install -m '
+    run_with_lib_step_failing install '^install -m '
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to copy lib/common to ${DEV_SCRIPTS_LIB_DIR}-"* ]]
@@ -876,8 +846,7 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the copy, when creating the switch link fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^ln -sfn '
+    run_with_lib_step_failing ln '^ln -sfn '
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to create a link to ${DEV_SCRIPTS_LIB_DIR}-"* ]]
@@ -885,8 +854,7 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the lib folder, when switching it to the new copy fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
-    run_with_lib_step_failing '^mv -T '
+    run_with_lib_step_failing mv '^mv -T '
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to switch ${DEV_SCRIPTS_LIB_DIR} to ${DEV_SCRIPTS_LIB_DIR}-"* ]]
@@ -894,10 +862,11 @@ run_with_lock_step_failing() {
 }
 
 @test "dev-scripts fails, naming the copy, when removing an old copy fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     local _old="${DEV_SCRIPTS_LIB_DIR}-20000101T000000.000000000Z"
     mkdir -p "${_old}"
-    run_with_lib_step_failing '^rm -rf '
+    add_fake_dev_script
+    # Old copies are always removed through the fake sudo.
+    FAKE_SUDO_FAIL='^rm -rf ' run_dev_scripts_against_fake_repo
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"Dev scripts installed"* ]]
     [[ "${output}" == *"Failed to remove the old copy ${_old}"* ]]
