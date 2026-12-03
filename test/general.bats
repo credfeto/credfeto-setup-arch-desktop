@@ -1419,7 +1419,6 @@ DOTNET_TEST_SWITCH_OR_RESTORE='^mv -T [^ ]*/(dotnet\.tmp-link|dotnet-legacy-[^ ]
 }
 
 @test "install-latest-dotnet runs while the run lock belongs to another account" {
-    [ "$(id -u)" -ne 0 ] || skip "root can open a read-only file for writing"
     seed_previous_dotnet_install
     # Stands in for the lock a run under sudo, or from another account, made:
     # readable by this account but not writable by it.
@@ -1454,22 +1453,11 @@ assert_stopped_at_run_lock() {
 }
 
 @test "install-latest-dotnet stops without installing anything when it cannot open the run lock" {
-    [ "$(id -u)" -ne 0 ] || skip "root can open an unreadable file"
     seed_previous_dotnet_install
-    touch "${DOTNET_TEST_LOCK_FILE}"
-    chmod 0 "${DOTNET_TEST_LOCK_FILE}"
-    # A chmod that reports success on the lock without changing it, so the
-    # lock is still unreadable when the script opens it.
-    local real_chmod
-    real_chmod="$(PATH="${PATH#"${FAKE_BIN_DIR}:"}" type -P chmod)"
-    write_fake_script "${FAKE_BIN_DIR}/chmod" chmod <<EOF
-#!/bin/sh
-printf 'chmod %s\n' "\$*" >> "\${FAKE_BIN_LOG}"
-for arg in "\$@"; do
-    [ "\${arg}" = ${DOTNET_TEST_LOCK_FILE@Q} ] && exit 0
-done
-exec "${real_chmod}" "\$@"
-EOF
+    # touch and chmod report success but create nothing, so the lock the
+    # script thinks it made is missing when it opens it, whatever uid runs
+    # the test.
+    setup_fake_bin touch chmod
 
     run_install_latest_dotnet
 

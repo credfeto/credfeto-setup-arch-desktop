@@ -681,32 +681,67 @@ EOF
     assert_skipped_before_codegraph_init
 }
 
+# The info/exclude path the git make_unwritable_exclude wraps hands fetch: a
+# folder, which no uid can append to.
+unwritable_exclude() {
+    printf '%s/unwritable-exclude' "${BATS_TEST_TMPDIR}"
+}
+
+# Wraps git so that asking it where info/exclude is names the folder
+# unwritable_exclude prints, while git itself, and every other call, still
+# uses the real info/exclude; git cannot read a folder in its place. The folder
+# holds a placeholder file, so it is not empty on any filesystem and fetch
+# goes on to read its last byte. Fakes the tail fetch reads that byte with,
+# printing the given output.
+# Usage: make_unwritable_exclude <last-byte-output>
+make_unwritable_exclude() {
+    local _real_git _exclude
+    _real_git="$(type -P git)"
+    _exclude="$(unwritable_exclude)"
+    mkdir "${_exclude}"
+    : > "${_exclude}/placeholder"
+    replace_fake git <<EOF
+#!/bin/sh
+case "\$*" in
+    *'rev-parse --path-format=absolute --git-path info/exclude')
+        printf '%s\n' ${_exclude@Q}
+        exit 0
+        ;;
+esac
+exec ${_real_git@Q} "\$@"
+EOF
+    setup_fake_bin tail
+    seed_fake_output tail <<< "$1"
+}
+
+# Asserts fetch read the last byte of the folder make_unwritable_exclude put
+# in place of info/exclude, and wrote nothing into it: it still holds only its
+# placeholder.
+assert_unwritable_exclude_untouched() {
+    assert_fake_called "^tail -c 1 $(unwritable_exclude)\$" || return 1
+    [ "$(ls -A "$(unwritable_exclude)")" = placeholder ]
+}
+
 @test "fetch skips a repo whose info/exclude cannot take the newline it lacks" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only file"
-    local _exclude="${BATS_TEST_TMPDIR}/repos/repo-a/.git/info/exclude"
     make_bare_remote_and_clone repo-a
-    mkdir -p "$(dirname "${_exclude}")"
-    printf '%s' '# no newline' > "${_exclude}"
-    chmod 444 "${_exclude}"
+    # A last byte that is not a newline, so the newline is the first write.
+    make_unwritable_exclude '#'
     setup_fake_codegraph
     cd "${BATS_TEST_TMPDIR}/repos"
     run "${GIT_DIR_SCRIPTS}/fetch"
     assert_skipped_before_codegraph_init
-    [ "$(cat "${_exclude}")" = '# no newline' ]
+    assert_unwritable_exclude_untouched
 }
 
 @test "fetch skips a repo whose info/exclude cannot have /.codegraph appended" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only file"
-    local _exclude="${BATS_TEST_TMPDIR}/repos/repo-a/.git/info/exclude"
     make_bare_remote_and_clone repo-a
-    mkdir -p "$(dirname "${_exclude}")"
-    : > "${_exclude}"
-    chmod 444 "${_exclude}"
+    # A last byte that is a newline, so the append is the first write.
+    make_unwritable_exclude ''
     setup_fake_codegraph
     cd "${BATS_TEST_TMPDIR}/repos"
     run "${GIT_DIR_SCRIPTS}/fetch"
     assert_skipped_before_codegraph_init
-    [ ! -s "${_exclude}" ]
+    assert_unwritable_exclude_untouched
 }
 
 @test "fetch initialises codegraph on the run after it could not exclude the index" {

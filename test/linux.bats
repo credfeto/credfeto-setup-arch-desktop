@@ -907,11 +907,6 @@ EOF
     refute_fake_called '^systemctl --user start '
 }
 
-teardown() {
-    # Restored so bats can clean up a publish directory a test locked down.
-    [ -z "${DEV_PUBLISH_DIR:-}" ] || chmod 755 "${DEV_PUBLISH_DIR}" 2>/dev/null || true
-}
-
 # The lock publish_reference_repo takes in DEV_PUBLISH_DIR.
 publish_lock_file() {
     printf '%s/.publish.lock' "${DEV_PUBLISH_DIR}"
@@ -927,17 +922,16 @@ assert_unswitched_snapshot_removed() {
 # Asserts the run died before publishing or installing anything.
 refute_any_publish() {
     [ -z "$(published_snapshots credfeto-global-pre-commit)" ]
+    refute_switch_or_install
+}
+
+# Asserts the run switched no link and installed nothing, for a run that died
+# after making its snapshot: the fake sudo only logs the snapshot's removal,
+# so the snapshot itself stays behind.
+refute_switch_or_install() {
     [ ! -e "${DEV_PUBLISH_DIR}/credfeto-global-pre-commit" ]
     refute_fake_called '^credfeto-global-pre-commit/install'
     refute_fake_called '^systemctl --user start '
-}
-
-# Makes DEV_PUBLISH_DIR read-only, so every change lib/common makes there
-# goes through the fake sudo, which runs nothing; no run lock exists yet
-# unless the caller made one first.
-lock_down_publish_dir() {
-    mkdir -p "${DEV_PUBLISH_DIR}"
-    chmod 555 "${DEV_PUBLISH_DIR}"
 }
 
 @test "dev-update waits for the publish lock, then stops, naming it and publishing nothing, when another run never releases it" {
@@ -970,22 +964,20 @@ lock_down_publish_dir() {
 }
 
 @test "dev-update fails, naming the lock, when creating the publish lock fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir
+    fake_failing_tools touch
 
-    run env FAKE_SUDO_FAIL='^touch ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL="^touch $(publish_lock_file)\$" "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create $(publish_lock_file)"* ]]
     refute_any_publish
 }
 
 @test "dev-update fails, naming the lock, when making the publish lock readable fails" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir
+    fake_failing_tools chmod
 
-    run env FAKE_SUDO_FAIL='^chmod 0644 ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL="^chmod 0644 $(publish_lock_file)\$" "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create $(publish_lock_file)"* ]]
     refute_any_publish
@@ -1001,40 +993,29 @@ lock_down_publish_dir() {
     refute_any_publish
 }
 
-# Makes DEV_PUBLISH_DIR read-only with the publish lock already in it, so a
-# publish reaches its switch with every change routed through the fake sudo,
-# which runs nothing and fails the command line matching FAKE_SUDO_FAIL.
-lock_down_publish_dir_with_lock() {
-    mkdir -p "${DEV_PUBLISH_DIR}"
-    : > "$(publish_lock_file)"
-    lock_down_publish_dir
-}
-
 @test "dev-update dies, naming the snapshot, when creating the switch link fails, and runs nothing after it" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir_with_lock
+    fake_failing_tools ln mv
 
-    run env FAKE_SUDO_FAIL='^ln -sfn ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL='^ln -sfn ' "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to create a link to ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit-"* ]]
-    refute_fake_called '^sudo mv -T '
+    refute_fake_called '^mv -T '
     assert_unswitched_snapshot_removed credfeto-global-pre-commit
-    refute_any_publish
+    refute_switch_or_install
 }
 
 @test "dev-update dies, naming the link, when switching it to the new snapshot fails, and runs nothing after it" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir_with_lock
+    fake_failing_tools mv
 
-    run env FAKE_SUDO_FAIL='^mv -T ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL='^mv -T ' "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to switch ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit to ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit-"* ]]
     # Only the unswitched snapshot is removed: no prune runs after a failed switch.
     [ "$(grep -c '^sudo rm -rf ' "${FAKE_BIN_LOG}")" -eq 1 ]
     assert_unswitched_snapshot_removed credfeto-global-pre-commit
-    refute_any_publish
+    refute_switch_or_install
 }
 
 @test "dev-update removes the snapshot it was making when archiving the clone fails, and runs nothing after it" {
@@ -1050,27 +1031,25 @@ lock_down_publish_dir_with_lock() {
 }
 
 @test "dev-update removes the snapshot it was making when extracting the archive fails, and runs nothing after it" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir_with_lock
+    fake_failing_tools tar
 
-    run env FAKE_SUDO_FAIL='^tar -x ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL='^tar -x ' "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to extract credfeto-global-pre-commit into ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit-"* ]]
     assert_unswitched_snapshot_removed credfeto-global-pre-commit
-    refute_any_publish
+    refute_switch_or_install
 }
 
 @test "dev-update removes the snapshot it was making when setting its permissions fails, and runs nothing after it" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir_with_lock
+    fake_failing_tools chmod
 
-    run env FAKE_SUDO_FAIL='^chmod -R u=rwX,go=rX ' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL='^chmod -R u=rwX,go=rX ' "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to set permissions on ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit-"* ]]
     assert_unswitched_snapshot_removed credfeto-global-pre-commit
-    refute_any_publish
+    refute_switch_or_install
 }
 
 @test "dev-update warns, still failing, when removing an unfinished snapshot fails" {
@@ -1230,15 +1209,14 @@ lock_down_publish_dir_with_lock() {
 }
 
 @test "dev-update removes the snapshot it was making when recording its tree fails, and runs nothing after it" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only directory"
     setup_dev_update_fixture
-    lock_down_publish_dir_with_lock
+    fake_failing_tools tee
 
-    run env FAKE_SUDO_FAIL='^tee .*/\.published-tree$' "${LINUX_DIR}/dev-update"
+    run env FAKE_TOOL_FAIL='^tee .*/\.published-tree$' "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to record the published tree in ${DEV_PUBLISH_DIR}/credfeto-global-pre-commit-"* ]]
     assert_unswitched_snapshot_removed credfeto-global-pre-commit
-    refute_any_publish
+    refute_switch_or_install
 }
 
 @test "dev-update refuses a snapshot name that already exists, leaving that folder alone" {
@@ -1258,16 +1236,15 @@ lock_down_publish_dir_with_lock() {
 }
 
 @test "dev-update fails, naming the lock, when the publish lock cannot be opened" {
-    [ "$(id -u)" -ne 0 ] || skip "root can read a file with no permissions"
     setup_dev_update_fixture
-    mkdir -p "${DEV_PUBLISH_DIR}"
-    : > "$(publish_lock_file)"
-    chmod 000 "$(publish_lock_file)"
-    lock_down_publish_dir
+    # touch and chmod report success but create nothing, so the lock the run
+    # thinks it made is missing when it opens it, whatever uid runs the test.
+    setup_fake_bin touch chmod
 
     run "${LINUX_DIR}/dev-update"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Failed to open $(publish_lock_file)"* ]]
+    assert_fake_called "^touch $(publish_lock_file)\$"
     refute_any_publish
 }
 
