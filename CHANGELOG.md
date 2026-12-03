@@ -154,6 +154,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - The shell test report now names the bats test running when bats timed out or crashed (#92)
 - Test helper ensure_fake_bin_dir keeps empty PATH entries
 - Documented why the SSH key server URL uses the full host name
+- TBD - to be finalized after review
 ### Deprecated
 ### Removed
 - Removed yay and paru AUR helpers from install script; direct AUR package installs are prohibited
