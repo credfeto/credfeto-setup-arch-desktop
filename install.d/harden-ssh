@@ -23,6 +23,11 @@ EOF
     info "Installing curl for key server AuthorizedKeysCommand"
     sudo pacman -S --needed --noconfirm curl || die "Failed to install curl"
 
+    # The key server gets the FULL host name and matches it exactly, with no
+    # fallback (credfeto/credfeto-ssh-key-server#60): this is deliberate, as
+    # short names are not unique across VLANs. Before renaming a machine (for
+    # example into a per-VLAN zone, credfeto/credfeto-dns#61), create its keys
+    # on the key server under the new full name, or key-server SSH logins fail.
     HOSTNAME_VALUE="$(hostnamectl --static)"
     [ -n "$HOSTNAME_VALUE" ] || die "Unable to determine hostname for key server AuthorizedKeysCommand config"
 
