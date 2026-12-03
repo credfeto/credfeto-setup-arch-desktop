@@ -456,13 +456,13 @@ stage_in_bench_solution() {
 }
 
 @test "benchmark-test-affected stops when it cannot record an unresolvable reference" {
-    [ "$(id -u)" -ne 0 ] || skip "root can write a read-only file"
     # shellcheck disable=SC2016 # an MSBuild property, not a shell expansion
     make_bench_solution '$(LibDir)\Lib.csproj'
     stage_in_bench_solution Lib/Changed.cs
 
-    # A mktemp that hands out a fixed name, so the test can make the
-    # unresolved-references file read-only before the script writes to it.
+    # A mktemp that hands out a fixed name, so the test can put a folder
+    # where the unresolved-references file goes before the script writes to
+    # it; no uid can append to a folder.
     local _tmp="${BATS_TEST_TMPDIR}/tmp"
     mkdir -p "${_tmp}"
     replace_fake mktemp <<'EOF'
@@ -471,8 +471,7 @@ p="${1%.XXXXXXXXXX}"
 [ -e "$p" ] || : > "$p"
 printf '%s\n' "$p"
 EOF
-    : > "${_tmp}/benchmark-test-affected.unresolved"
-    chmod 444 "${_tmp}/benchmark-test-affected.unresolved"
+    mkdir "${_tmp}/benchmark-test-affected.unresolved"
 
     TMPDIR="${_tmp}" run "${BENCHMARK_TEST_AFFECTED}" "${SOLUTION}"
     [ "${status}" -eq 1 ]
