@@ -315,7 +315,7 @@ printf "PROMPT_COMMAND=%s\n" "${PROMPT_COMMAND[@]}"
 }
 
 @test "00_shell-options.sh in an interactive shell on a terminal frees ctrl-S" {
-    command -v script > /dev/null || skip "script (util-linux) not installed"
+    require_command script
     setup_fake_bin stty
     local _script_file="${BATS_TEST_TMPDIR}/shell-options-script"
     printf '%s\n' "${SHELL_OPTIONS_SCRIPT}" > "${_script_file}"
@@ -373,8 +373,8 @@ printf "control=%s\n" "$((_test_control[10] - _test_after[10]))"
 '
 
 @test "00_shell-options.sh exports the ID of this machine's os-release as LINUX_DISTRIBUTION without starting a process" {
-    [ -f /etc/os-release ] || skip "no /etc/os-release"
-    [ -r "/proc/$$/stat" ] || skip "no /proc/<pid>/stat"
+    require_file os-release /etc/os-release
+    require_file "/proc/<pid>/stat" "/proc/$$/stat"
     local _id
     # Worked out the way the section used to, as the reference.
     # shellcheck source=/dev/null
@@ -393,7 +393,7 @@ printf "control=%s\n" "$((_test_control[10] - _test_after[10]))"
 }
 
 @test "00_shell-options.sh reads this machine's os-release when CREDFETO_TEST_ROOT is empty" {
-    [ -f /etc/os-release ] || skip "no /etc/os-release"
+    require_file os-release /etc/os-release
     local _id
     # shellcheck source=/dev/null
     _id="$(. /etc/os-release && echo "${ID}")"
@@ -497,15 +497,21 @@ run_shell_options_with_os_release() {
 }
 
 @test "40_bash-completion.sh loads bash-completion only in an interactive shell" {
-    [ -f /usr/share/bash-completion/bash_completion ] || [ -f /etc/bash_completion ] || skip "bash-completion not installed"
-    # bash-completion installs a default (-D) completion; bash has none
-    # without it.
+    local _root
+    _root="$(stand_in_root)"
+    mkdir -p "${_root}/usr/share/bash-completion"
+    # bash-completion installs a default (-D) completion, as this stand-in
+    # does; bash has none without it.
+    cat > "${_root}/usr/share/bash-completion/bash_completion" << 'EOF'
+_comp_complete_load() { :; }
+complete -D -F _comp_complete_load
+EOF
     # shellcheck disable=SC2016
     local _script='. "$1/40_bash-completion.sh"; complete -p -D'
-    run_section_shell interactive "${_script}"
+    run_section_shell CREDFETO_TEST_ROOT="${_root}" interactive "${_script}"
     [ "${status}" -eq 0 ]
-    [ -n "${output}" ]
-    run_section_shell non-interactive "${_script}"
+    [ "${output}" = 'complete -F _comp_complete_load -D' ]
+    run_section_shell CREDFETO_TEST_ROOT="${_root}" non-interactive "${_script}"
     [ "${status}" -ne 0 ]
 }
 
@@ -565,17 +571,31 @@ BASH_COMPLETION_SECTION_SCRIPT='. "$1/40_bash-completion.sh"; printf "loaded=%s\
     [ "${lines[2]}" = 'completion=none' ]
 }
 
-# The installed package, not a stand-in: only nvm's own bash_completion shows
-# whether it still registers __nvm for nvm when it is sourced in a shell that
-# has no terminal. The stand-ins above only show which file was sourced.
-@test "70_nvm.sh registers the installed nvm package's completion only in an interactive shell" {
-    [ -f /usr/share/nvm/bash_completion ] || skip "nvm package not installed"
+# Writes a stand-in nvm package whose nvm.sh defines the nvm command and whose
+# bash_completion, like nvm's own, registers __nvm for nvm only when nvm is
+# already a command. The completion is therefore registered only when the
+# section loads nvm.sh ahead of it.
+write_fake_nvm_package_with_completion() {
+    local _package
+    _package="$(setup_fake_nvm_package)"
+    echo 'nvm() { :; }' > "${_package}/nvm.sh"
+    cat > "${_package}/bash_completion" << 'EOF'
+if ! command -v nvm &> /dev/null; then
+    return
+fi
+__nvm() { :; }
+complete -o default -F __nvm nvm
+EOF
+}
+
+@test "70_nvm.sh registers the nvm package's completion for nvm only in an interactive shell" {
+    write_fake_nvm_package_with_completion
     # shellcheck disable=SC2016
     local _script='. "$1/70_nvm.sh"; complete -p nvm'
-    run_section_shell interactive "${_script}"
+    run_section_shell CREDFETO_TEST_ROOT="$(stand_in_root)" interactive "${_script}"
     [ "${status}" -eq 0 ]
-    [[ "${output}" == *'-F __nvm nvm' ]]
-    run_section_shell non-interactive "${_script}"
+    [ "${output}" = 'complete -o default -F __nvm nvm' ]
+    run_section_shell CREDFETO_TEST_ROOT="$(stand_in_root)" non-interactive "${_script}"
     [ "${status}" -ne 0 ]
     [ -z "${output}" ]
 }
@@ -857,7 +877,7 @@ run_path_helper() {
 }
 
 @test "45_path-helpers.sh works in a POSIX sh, which the sh sections that call it are written for" {
-    [ -x /usr/bin/dash ] || skip "dash not installed"
+    require_file dash /usr/bin/dash
     mkdir -p "${HOME}/.bun/bin"
     # shellcheck disable=SC2016
     run /usr/bin/dash -c 'PATH="/usr/bin:$HOME/.bun/bin:/bin"; . "$1/45_path-helpers.sh"; . "$1/50_paths.sh"; . "$1/75_bun.sh"; . "$1/50_paths.sh"; . "$1/75_bun.sh"; printf "%s\n" "$PATH"' _ "${SECTIONS_DIR}"
@@ -988,9 +1008,36 @@ done
 printf "PATH=%s\n" "$PATH"
 '
 
+# Writes a stand-in nvm package whose nvm.sh, each time it is sourced, puts
+# the bin directory of the version the default alias names on PATH the way
+# nvm 0.40's nvm_change_path does: prepended when PATH has no nvm entry, or
+# when a system bin directory comes before the one it has, and otherwise put
+# in place of that entry.
+write_fake_nvm_package_using_default_alias() {
+    local _package
+    _package="$(setup_fake_nvm_package)"
+    cat > "${_package}/nvm.sh" << 'EOF'
+_fake_nvm_version="$(cat "$NVM_DIR/alias/default" 2> /dev/null)"
+_fake_nvm_bin="$NVM_DIR/versions/node/$_fake_nvm_version/bin"
+if [ -n "$_fake_nvm_version" ] && [ -d "$_fake_nvm_bin" ]; then
+    if [ -z "$PATH" ]; then
+        PATH="$_fake_nvm_bin"
+    elif ! printf '%s\n' "$PATH" | grep -q "$NVM_DIR/versions/[^/]*/[^/]*/bin"; then
+        PATH="$_fake_nvm_bin:$PATH"
+    elif printf '%s\n' "$PATH" | grep -Eq "(^|:)(/usr(/local)?)?/bin:.*$NVM_DIR/versions/[^/]*/[^/]*/bin"; then
+        PATH="$_fake_nvm_bin:$PATH"
+    else
+        PATH="$(printf '%s\n' "$PATH" | sed -e "s#$NVM_DIR/versions/[^/]*/[^/]*/bin[^:]*#$_fake_nvm_bin#")"
+    fi
+    export PATH
+fi
+unset _fake_nvm_version _fake_nvm_bin
+EOF
+}
+
 @test "the bash.bashrc.d sections, sourced three times in one shell with bun and an nvm default alias, leave no PATH entry twice" {
-    # The real nvm, so that PATH is changed the way nvm changes it.
-    [ -f /usr/share/nvm/nvm.sh ] || skip "nvm package not installed"
+    # A stand-in for the nvm package that changes PATH the way nvm does.
+    write_fake_nvm_package_using_default_alias
     local _nvm_dir="${BATS_TEST_TMPDIR}/data/nvm" _node_bin _path
     _node_bin="${_nvm_dir}/versions/node/v99.0.0/bin"
     mkdir -p "${HOME}/.bun/bin" "${_node_bin}" "${_nvm_dir}/alias"
@@ -999,7 +1046,7 @@ printf "PATH=%s\n" "$PATH"
     printf '#!/bin/sh\necho v99.0.0\n' > "${_node_bin}/node"
     chmod +x "${_node_bin}/node"
     echo 'v99.0.0' > "${_nvm_dir}/alias/default"
-    run_section_shell NVM_DIR="${_nvm_dir}" non-interactive "${ALL_SECTIONS_THREE_TIMES_SCRIPT}"
+    run_section_shell CREDFETO_TEST_ROOT="$(stand_in_root)" NVM_DIR="${_nvm_dir}" non-interactive "${ALL_SECTIONS_THREE_TIMES_SCRIPT}"
     [ "${status}" -eq 0 ]
     _path="$(sed -n 's/^PATH=//p' <<< "${output}")"
     [ -n "${_path}" ]
