@@ -181,8 +181,27 @@ EOF
 # require_dotnet_tool runs before anything else, so every buildcheck test
 # needs the FunFair.BuildCheck tool-list gate satisfied one way or another.
 
+# The missing-tool tests stand a dotnet that lists no tool in for the
+# machine's, which would list FunFair.BuildCheck wherever whoever runs the
+# suite has it installed, and run where git finds no repository, so no
+# dotnet-tools.json above the test's directory changes the guidance given.
+
 @test "buildcheck dies with the AI-agent guidance when the required tool is missing and CLAUDECODE=1" {
-    cd "${BATS_TEST_TMPDIR}"
+    setup_fake_bin dotnet
+    enter_dir_in_no_repository
+    run env CLAUDECODE=1 "${BUILDCHECK}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Required package (FunFair.BuildCheck) is not installed"* ]]
+    assert_fake_called '^dotnet tool list$'
+    assert_fake_called '^dotnet tool list --global$'
+}
+
+@test "buildcheck gives the AI-agent guidance, not the manifest guidance, when a repository above the test's directory has a dotnet-tools.json" {
+    setup_fake_bin dotnet
+    git init --quiet "${BATS_TEST_TMPDIR}"
+    mkdir -p "${BATS_TEST_TMPDIR}/.config"
+    printf '{}\n' > "${BATS_TEST_TMPDIR}/.config/dotnet-tools.json"
+    enter_dir_in_no_repository
     run env CLAUDECODE=1 "${BUILDCHECK}"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Required package (FunFair.BuildCheck) is not installed"* ]]
@@ -190,10 +209,13 @@ EOF
 
 @test "buildcheck dies with a plain message when the required tool is missing and not an AI agent" {
     unset CLAUDECODE
-    cd "${BATS_TEST_TMPDIR}"
+    setup_fake_bin dotnet
+    enter_dir_in_no_repository
     run "${BUILDCHECK}"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"buildcheck (FunFair.BuildCheck) dotnet tool is not installed"* ]]
+    assert_fake_called '^dotnet tool list$'
+    assert_fake_called '^dotnet tool list --global$'
 }
 
 @test "buildcheck skips (exit 0) when the tool is present but no solution file is found" {
@@ -413,6 +435,13 @@ stage_in_bench_solution() {
 
 @test "benchmark-test-affected lists every benchmark when the solution is not a git repo" {
     make_bench_solution '..\Lib\Lib.csproj'
+    # A repository above the test's directory with an unrelated change
+    # staged, as the checkout whoever runs the suite has TMPDIR in may be,
+    # would make the script list nothing, so git is stopped from finding it.
+    git init --quiet "${BATS_TEST_TMPDIR}"
+    printf 'class C {}\n' > "${BATS_TEST_TMPDIR}/Unrelated.cs"
+    git -C "${BATS_TEST_TMPDIR}" add Unrelated.cs
+    enter_dir_in_no_repository
 
     run "${BENCHMARK_TEST_AFFECTED}" "${SOLUTION}"
     [ "${status}" -eq 0 ]
