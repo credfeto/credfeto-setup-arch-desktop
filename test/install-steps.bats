@@ -164,6 +164,29 @@ EOF
         '0755 hooks/networkmanager/10-update-timesyncd /etc/NetworkManager/dispatcher.d/10-update-timesyncd'
 }
 
+@test "the NetworkManager IPv6 config uses stable-privacy addresses and prefers temporary ones" {
+    local _conf="${REPO_DIR}/settings/networkmanager/ip6-privacy.conf"
+    # A global default covers every profile whose addr-gen-mode is "default"
+    # or "default-or-eui64" (NetworkManager.conf(5)), so no profile falls
+    # back to a MAC-based EUI-64 address.
+    run grep -Fx "ipv6.addr-gen-mode=stable-privacy" "${_conf}"
+    [ "${status}" -eq 0 ]
+    run grep -Fx "ipv6.ip6-privacy=2" "${_conf}"
+    [ "${status}" -eq 0 ]
+    [ "$(head -n 1 "${_conf}")" = "[connection]" ]
+}
+
+@test "the IPv6 privacy sysctls never select EUI-64 or secret-less stable privacy" {
+    local _conf="${REPO_DIR}/settings/sysctl/hetzner/10-ipv6-privacy.conf"
+    # Mode 2 with no stable_secret leaves new interfaces with no link-local
+    # address at all; mode 3 picks a random secret instead.
+    run grep -Ex "net\.ipv6\.conf\.(all|default)\.addr_gen_mode = 3" "${_conf}"
+    [ "${status}" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+    run grep -E "addr_gen_mode = [0-2]$" "${_conf}"
+    [ "${status}" -ne 0 ]
+}
+
 @test "enable-services deploys the logrotate defaults and the pacman-sync units as 0644, each to its own file" {
     run_step enable-services
     [ "${status}" -eq 0 ]
