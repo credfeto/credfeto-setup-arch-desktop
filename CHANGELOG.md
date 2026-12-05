@@ -11,7 +11,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
-- Desktop IPv6 uses stable-privacy addresses (NetworkManager and sysctl), not MAC-based EUI-64
+- Desktop IPv6 uses stable-privacy addresses (NetworkManager), not MAC-based EUI-64
 ### Added
 - Added .ai-instructions and ai/local/index.md from cs-template standard
 - Local firejail override for shellcheck allowing bats/pre-commit fixtures in /run/user/<uid>, /tmp
@@ -160,6 +160,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Bats test suite runs faster: each file now finishes under 60s, with no fixed sleeps (#189)
 ### Deprecated
 ### Removed
+- Removed unreferenced settings/sysctl/hetzner reference copies (nothing installed them)
 - Removed yay and paru AUR helpers from install script; direct AUR package installs are prohibited
 - Removed dead ~/work/personal/scripts/* PATH entries from the shell environment config
 - install-dotnet-tools no longer installs PowerShell as a dotnet tool
