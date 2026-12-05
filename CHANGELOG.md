@@ -158,6 +158,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Bats tests no longer skip; missing prerequisites fail naming them and root guards use fakes
 - Bats suites pin git, locale, shell, XDG, Go and dotnet machine state, guarded by tests (#88)
 - Bats test suite runs faster: each file now finishes under 60s, with no fixed sleeps (#189)
+- Remove the root skip from the benchmark-test-affected bats test (#85)
 ### Deprecated
 ### Removed
 - Removed yay and paru AUR helpers from install script; direct AUR package installs are prohibited
