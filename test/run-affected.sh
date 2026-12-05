@@ -44,6 +44,8 @@ done
 # Space-separated bats file names (without test/ and .bats), each once.
 SELECTED=""
 RUN_ALL=0
+# Suites that share test/linux_helper.bash.
+LINUX_SUITES="linux linux-dev-update linux-dev-update-publish linux-dev-install"
 
 select_suites() {
     for SUITE in "$@"; do
@@ -57,6 +59,7 @@ select_suites() {
 # Adds the suites that cover one changed path, relative to the repo root.
 # Usage: map_path <path>
 map_path() {
+    # shellcheck disable=SC2086 # LINUX_SUITES is a list of plain names.
     case "$1" in
         # Documentation only: nothing runs it.
         ai/* | .ai-instructions | CHANGELOG.md | CONTRIBUTING.md | COVERAGE.md | README.md | SECURITY.md) ;;
@@ -64,7 +67,7 @@ map_path() {
         # Loaded by every suite, or decides how CI runs them.
         lib/common | test/test_helper.bash | .github/workflows/test-shell-scripts.yml) RUN_ALL=1 ;;
 
-        test/linux_helper.bash) select_suites linux linux-dev-update linux-dev-update-publish linux-dev-install ;;
+        test/linux_helper.bash) select_suites $LINUX_SUITES ;;
         test/run-affected.sh) select_suites run-affected ;;
         test/*.bats)
             TEST_NAME="${1#test/}"
@@ -81,7 +84,7 @@ map_path() {
         # dotnet tool scripts.
         settings/scripts/general/*) select_suites general general-install-latest-dotnet dotnet-environment linux-dev-update linux-dev-install dev-scripts ;;
         settings/scripts/git/*) select_suites git dev-scripts ;;
-        settings/scripts/linux/*) select_suites linux linux-dev-update linux-dev-update-publish linux-dev-install units install-steps dev-scripts ;;
+        settings/scripts/linux/*) select_suites $LINUX_SUITES units install-steps dev-scripts ;;
         settings/scripts/*) select_suites dev-scripts ;;
 
         settings/dotnet-env/* | lib/dotnet-environment | install.d/dotnet-environment) select_suites dotnet-environment general-install-latest-dotnet dev-scripts install install-steps ;;
