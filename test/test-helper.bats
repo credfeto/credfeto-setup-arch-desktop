@@ -759,3 +759,43 @@ EOF
     [ "${status}" -eq 1 ]
     [ "${stderr}" = "fake_failing_tools: bats-no-such-command is not installed" ]
 }
+
+@test "hold_lock_in_background keeps the lock through a log line that does not match its release pattern, then releases it at once on one that does" {
+    ensure_fake_bin_dir
+    local _lock="${BATS_TEST_TMPDIR}/held.lock" _started
+    : > "${_lock}"
+    hold_lock_in_background "${_lock}" 30 '^release$'
+    run flock -n "${_lock}" true
+    [ "${status}" -eq 1 ]
+    printf 'release later\n' >> "${FAKE_BIN_LOG}"
+    sleep 0.3
+    run flock -n "${_lock}" true
+    [ "${status}" -eq 1 ]
+
+    _started="${SECONDS}"
+    printf 'release\n' >> "${FAKE_BIN_LOG}"
+    wait "${LOCK_HOLDER_PID}"
+    [ "$((SECONDS - _started))" -lt 10 ]
+    flock -n "${_lock}" true
+}
+
+@test "hold_lock_in_background releases the lock once its seconds are up when nothing matches its release pattern" {
+    ensure_fake_bin_dir
+    local _lock="${BATS_TEST_TMPDIR}/held.lock"
+    : > "${_lock}"
+    hold_lock_in_background "${_lock}" 1 '^never logged$'
+    run flock -n "${_lock}" true
+    [ "${status}" -eq 1 ]
+
+    wait "${LOCK_HOLDER_PID}"
+    flock -n "${_lock}" true
+}
+
+@test "hold_lock_in_background refuses a release pattern when FAKE_BIN_LOG is not set" {
+    unset FAKE_BIN_LOG
+    : > "${BATS_TEST_TMPDIR}/held.lock"
+    run --separate-stderr hold_lock_in_background "${BATS_TEST_TMPDIR}/held.lock" 1 '^release$'
+    [ "${status}" -eq 1 ]
+    [ "${stderr}" = "hold_lock_in_background: a release pattern needs FAKE_BIN_LOG set" ]
+    [ ! -e "${BATS_TEST_TMPDIR}/lock-holder-ready" ]
+}

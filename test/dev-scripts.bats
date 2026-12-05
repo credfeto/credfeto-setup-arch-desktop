@@ -761,14 +761,22 @@ run_with_lib_step_failing() {
     prepare_fake_repo
     mkdir -p "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
     : > "$(dev_scripts_lock_file)"
-    hold_lock_in_background "$(dev_scripts_lock_file)" 3
-    # Tracks a new script a second into the wait, as a pull of the checkout
-    # while another run holds the lock would.
+    # Released only once the new script is tracked, below.
+    hold_lock_in_background "$(dev_scripts_lock_file)" 10 '^pulledtool tracked$'
+    fake_failing_tools flock
+    # Tracks a new script once the run is waiting for the lock, as a pull of
+    # the checkout while another run holds the lock would, then logs that it
+    # has, which releases the lock.
     (
-        sleep 1
+        _tries=0
+        until grep -q '^flock -w ' "${FAKE_BIN_LOG}" 2>/dev/null || [ "${_tries}" -ge 200 ]; do
+            _tries=$((_tries + 1))
+            sleep 0.05
+        done
         printf '#!/bin/sh\nexit 0\n' > "${FAKE_SCRIPTS_REPO}/settings/scripts/db/pulledtool"
         chmod +x "${FAKE_SCRIPTS_REPO}/settings/scripts/db/pulledtool"
         git -C "${FAKE_SCRIPTS_REPO}" add settings/scripts/db/pulledtool
+        printf 'pulledtool tracked\n' >> "${FAKE_BIN_LOG}"
     ) > /dev/null 2>&1 3>&- &
     local _adder=$!
 
@@ -784,7 +792,9 @@ run_with_lib_step_failing() {
 @test "dev-scripts waits for another run to release the lock, then installs" {
     mkdir -p "$(dirname "${DEV_SCRIPTS_LIB_DIR}")"
     : > "$(dev_scripts_lock_file)"
-    hold_lock_in_background "$(dev_scripts_lock_file)" 2
+    # Released as soon as the run starts waiting for it.
+    hold_lock_in_background "$(dev_scripts_lock_file)" 10 '^flock -w '
+    fake_failing_tools flock
 
     run env RUN_LOCK_WAIT_SECONDS=30 "${DEV_SCRIPTS}"
     wait "${LOCK_HOLDER_PID}"
