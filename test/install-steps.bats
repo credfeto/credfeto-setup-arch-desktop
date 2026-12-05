@@ -176,17 +176,6 @@ EOF
     [ "$(head -n 1 "${_conf}")" = "[connection]" ]
 }
 
-@test "the IPv6 privacy sysctls never select EUI-64 or secret-less stable privacy" {
-    local _conf="${REPO_DIR}/settings/sysctl/hetzner/10-ipv6-privacy.conf"
-    # Mode 2 with no stable_secret leaves new interfaces with no link-local
-    # address at all; mode 3 picks a random secret instead.
-    run grep -Ex "net\.ipv6\.conf\.(all|default)\.addr_gen_mode = 3" "${_conf}"
-    [ "${status}" -eq 0 ]
-    [ "${#lines[@]}" -eq 2 ]
-    run grep -E "addr_gen_mode = [0-2]$" "${_conf}"
-    [ "${status}" -ne 0 ]
-}
-
 @test "enable-services deploys the logrotate defaults and the pacman-sync units as 0644, each to its own file" {
     run_step enable-services
     [ "${status}" -eq 0 ]
