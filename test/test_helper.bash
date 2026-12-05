@@ -163,7 +163,8 @@ ensure_fake_bin_dir() {
     FAKE_BIN_DIR="${BATS_TEST_TMPDIR}/fakebin"
     export FAKE_BIN_LOG="${BATS_TEST_TMPDIR}/fakebin.log"
     export FAKE_BIN_OUTPUT_DIR="${BATS_TEST_TMPDIR}/fakebin-output"
-    mkdir -p "${FAKE_BIN_DIR}" "${FAKE_BIN_OUTPUT_DIR}"
+    # Tested first, so the calls after the first start no mkdir.
+    { [ -d "${FAKE_BIN_DIR}" ] && [ -d "${FAKE_BIN_OUTPUT_DIR}" ]; } || mkdir -p "${FAKE_BIN_DIR}" "${FAKE_BIN_OUTPUT_DIR}"
     [ -e "${FAKE_BIN_LOG}" ] || : > "${FAKE_BIN_LOG}"
     # Every entry PATH already has for the directory is taken out before it
     # goes on the front, so a directory a test put ahead of it since the last
@@ -267,14 +268,20 @@ write_fake_script() {
         echo "write_fake_script: the script for ${_name} does not start with a #! line" >&2
         return 1
     fi
+    # Written with builtins only, as every test writes several fakes and each
+    # process started costs it time: chmod is the one process this starts.
+    local _line
     {
         printf '%s\n' "${_shebang}"
         for _var in "$@"; do
-            cat <<EOF
-[ -n "\${${_var}:-}" ] || { echo 'fake ${_name}: ${_var} is not set' >&2; exit ${FAKE_ENV_MISSING_STATUS}; }
-EOF
+            # The fake expands ${<var>:-} when it runs, not this printf.
+            # shellcheck disable=SC2016
+            printf '[ -n "${%s:-}" ] || { echo '"'"'fake %s: %s is not set'"'"' >&2; exit %s; }\n' \
+                "${_var}" "${_name}" "${_var}" "${FAKE_ENV_MISSING_STATUS}"
         done
-        cat
+        while IFS= read -r _line || [ -n "${_line}" ]; do
+            printf '%s\n' "${_line}"
+        done
     } > "${_path}"
     chmod +x "${_path}"
 }
@@ -333,27 +340,45 @@ fail_git_for() {
     fake_git "$1" "${2:-1}"
 }
 
-# Holds a flock on the given file from a background process for the given
-# number of seconds, as another run would, and returns once it is held. The
-# holder's pid is left in LOCK_HOLDER_PID for the test to wait on. Its output
-# and bats's fd 3 are closed, so bats does not wait on it when a test ends.
-# Usage: hold_lock_in_background <lock-file> <seconds>
+# Holds a flock on the given file from a background process, as another run
+# would, and returns once it is held. With no release pattern the lock is
+# kept for the given number of seconds. With one, it is released as soon as a
+# line of $FAKE_BIN_LOG matches that grep -E pattern, and the seconds are
+# only the most it is kept for, so a test that waits on the lock takes as long
+# as the code under test needs rather than a fixed sleep. A test makes the
+# line appear once the code under test is waiting, for example through
+# fake_failing_tools flock, whose "flock -w" line is logged as the wait
+# starts. The holder's pid is left in LOCK_HOLDER_PID for the test to wait
+# on. Its output and bats's fd 3 are closed, so bats does not wait on it when
+# a test ends.
+# Usage: hold_lock_in_background <lock-file> <seconds> [<release-pattern>]
 hold_lock_in_background() {
     local _ready="${BATS_TEST_TMPDIR}/lock-holder-ready" _holder="${BATS_TEST_TMPDIR}/lock-holder" _tries=0
+    if [ -n "${3:-}" ] && [ -z "${FAKE_BIN_LOG:-}" ]; then
+        echo "hold_lock_in_background: a release pattern needs FAKE_BIN_LOG set" >&2
+        return 1
+    fi
     rm -f "${_ready}"
-    # Signals it holds the lock, then keeps it for the given seconds.
+    # Signals it holds the lock, then keeps it for the given seconds, or until
+    # the log holds a line matching the release pattern when one is given.
     cat > "${_holder}" <<'EOF'
 #!/bin/sh
 : > "$1"
-sleep "$2"
+[ -n "$3" ] || exec sleep "$2"
+_polls=$(($2 * 20))
+until grep -qE "$3" "$4" 2> /dev/null; do
+    [ "${_polls}" -gt 0 ] || exit 0
+    _polls=$((_polls - 1))
+    sleep 0.05
+done
 EOF
     chmod +x "${_holder}"
-    flock "$1" "${_holder}" "${_ready}" "$2" > /dev/null 2>&1 3>&- &
+    flock "$1" "${_holder}" "${_ready}" "$2" "${3:-}" "${FAKE_BIN_LOG:-}" > /dev/null 2>&1 3>&- &
     export LOCK_HOLDER_PID=$!
     until [ -e "${_ready}" ]; do
         _tries=$((_tries + 1))
-        [ "${_tries}" -le 100 ] || return 1
-        sleep 0.1
+        [ "${_tries}" -le 200 ] || return 1
+        sleep 0.05
     done
 }
 

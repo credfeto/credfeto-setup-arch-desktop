@@ -157,6 +157,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Documented why the SSH key server URL uses the full host name
 - Bats tests no longer skip; missing prerequisites fail naming them and root guards use fakes
 - Bats suites pin git, locale, shell, XDG, Go and dotnet machine state, guarded by tests (#88)
+- Bats test suite runs faster: each file now finishes under 60s, with no fixed sleeps (#189)
 ### Deprecated
 ### Removed
 - Removed yay and paru AUR helpers from install script; direct AUR package installs are prohibited
