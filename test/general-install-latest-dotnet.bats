@@ -23,6 +23,9 @@ INSTALL_LATEST_DOTNET="${SCRIPTS_DIR}/general/install-latest-dotnet"
 setup() {
     export HOME="${BATS_TEST_TMPDIR}/home"
     mkdir -p "${HOME}"
+    # The NuGet caches the script clears are found from these, so the
+    # caller's own must not leak into a run.
+    unset NUGET_PACKAGES XDG_CACHE_HOME XDG_DATA_HOME
 }
 
 # The time the fake date reports, and so the name of the new install folder.
@@ -918,4 +921,338 @@ assert_stopped_at_run_lock() {
     refute_fake_called '^sudo '
     [ -L "${DOTNET_TEST_INSTALL_ROOT}/dotnet.tmp-link" ]
     assert_previous_dotnet_install_live
+}
+
+
+# The NuGet cache folders clear_nuget_caches removes when no NUGET_PACKAGES,
+# XDG_CACHE_HOME or XDG_DATA_HOME is set.
+nuget_test_cache_dirs() {
+    printf '%s\n' "${HOME}/.cache/NuGetPackages" "${HOME}/.nuget/packages" \
+        "${HOME}/.local/share/NuGet/http-cache" "${HOME}/.local/share/NuGet/v3-cache"
+}
+
+# Seeds each NuGet cache folder holding a package, plus the user-wide
+# NuGet.Config and files beside the caches that must survive a run: the rest
+# of ~/.nuget, ~/.cache and the NuGet data folder. The fake live dotnet's
+# "nuget locals all --clear" removes nothing, so its plugins cache is kept too.
+seed_nuget_caches() {
+    local cache_dir
+    while read -r cache_dir; do
+        mkdir -p "${cache_dir}/some.package"
+        echo cached > "${cache_dir}/some.package/file"
+    done < <(nuget_test_cache_dirs)
+    mkdir -p "${HOME}/.nuget/NuGet" "${HOME}/.local/share/NuGet/plugins-cache"
+    echo config > "${HOME}/.nuget/NuGet/NuGet.Config"
+    echo keep > "${HOME}/.nuget/keep"
+    echo keep > "${HOME}/.cache/keep"
+    echo keep > "${HOME}/.local/share/NuGet/plugins-cache/keep"
+}
+
+# Succeeds when every folder nuget_test_cache_dirs names is gone.
+assert_nuget_caches_cleared() {
+    local cache_dir
+    while read -r cache_dir; do
+        [ ! -e "${cache_dir}" ] || return 1
+    done < <(nuget_test_cache_dirs)
+}
+
+# Succeeds when every folder seed_nuget_caches made still holds its package.
+assert_nuget_caches_kept() {
+    local cache_dir
+    while read -r cache_dir; do
+        [ -f "${cache_dir}/some.package/file" ] || return 1
+    done < <(nuget_test_cache_dirs)
+}
+
+# Succeeds when everything seed_nuget_caches made outside the caches survived.
+assert_nuget_config_kept() {
+    [ "$(cat "${HOME}/.nuget/NuGet/NuGet.Config")" = config ]
+    [ -f "${HOME}/.nuget/keep" ]
+    [ -f "${HOME}/.cache/keep" ]
+    [ -f "${HOME}/.local/share/NuGet/plugins-cache/keep" ]
+}
+
+# As seed_previous_dotnet_install, with a dotnet in the previous install, so
+# the live path has one to run. It answers "nuget locals <cache> --list" as
+# NuGet does, naming $NUGET_PACKAGES (or NuGet's default) as the global
+# packages folder, and logs every call with the DOTNET_ROOT it saw and whether
+# the run lock (fd 9) was passed on to it. "all --clear" removes nothing, so the
+# folders a run removes are removed by the script, and fails when
+# $FAKE_DOTNET_NUGET_CLEAR_FAIL is set.
+seed_previous_dotnet_install_with_nuget() {
+    seed_previous_dotnet_install
+    write_fake_script "${DOTNET_TEST_INSTALL_ROOT}/${DOTNET_TEST_PREVIOUS_INSTALL}/dotnet" previous-dotnet <<'FAKE'
+#!/bin/sh
+fd9=closed
+[ ! -e "/proc/$$/fd/9" ] || fd9=open
+printf 'previous-dotnet %s DOTNET_ROOT=%s fd9=%s\n' "$*" "${DOTNET_ROOT-unset}" "${fd9}" >> "${FAKE_BIN_LOG}"
+case "$1 $2 $3 $4" in
+    "nuget locals global-packages --list")
+        printf 'global-packages: %s/\n' "${NUGET_PACKAGES:-${HOME}/.nuget/packages}"
+        ;;
+    "nuget locals http-cache --list")
+        printf 'http-cache: %s\n' "${XDG_DATA_HOME:-${HOME}/.local/share}/NuGet/http-cache"
+        ;;
+    "nuget locals "*" --clear")
+        [ -z "${FAKE_DOTNET_NUGET_CLEAR_FAIL:-}" ] || exit 1
+        ;;
+esac
+exit 0
+FAKE
+}
+
+@test "install-latest-dotnet clears the NuGet caches after taking the run lock and before checking free space" {
+    lock_line="$(first_line_matching '^flock -n 9 ')"
+    clear_line="$(first_line_matching '^clear_nuget_caches$')"
+    space_line="$(first_line_matching '^require_free_space$')"
+
+    [ -n "${lock_line}" ]
+    [ -n "${clear_line}" ]
+    [ -n "${space_line}" ]
+    [ "${lock_line}" -lt "${clear_line}" ]
+    [ "${clear_line}" -lt "${space_line}" ]
+    [ "$(grep -c '^clear_nuget_caches$' "${INSTALL_LATEST_DOTNET}")" -eq 1 ]
+}
+
+@test "install-latest-dotnet clears the NuGet caches without sudo" {
+    run ! grep -qE 'sudo .*(rm|nuget).*(NUGET|nuget|cache_dir)' "${INSTALL_LATEST_DOTNET}"
+}
+
+@test "install-latest-dotnet removes the NuGet caches but keeps NuGet.Config on a first install with no dotnet" {
+    setup_dotnet_install_fakes
+    seed_nuget_caches
+
+    run_install_latest_dotnet
+
+    [ "${status}" -eq 0 ]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+    [ "$(readlink "${DOTNET_TEST_INSTALL_ROOT}/dotnet")" = "${DOTNET_TEST_NEW_INSTALL}" ]
+    refute_fake_called 'nuget locals'
+}
+
+@test "install-latest-dotnet removes the global packages folder NUGET_PACKAGES names, as well as the defaults" {
+    seed_previous_dotnet_install
+    seed_nuget_caches
+    mkdir -p "${HOME}/custom/packages/some.package"
+    echo keep > "${HOME}/custom/keep"
+
+    run_install_latest_dotnet NUGET_PACKAGES="${HOME}/custom/packages"
+
+    [ "${status}" -eq 0 ]
+    [ ! -e "${HOME}/custom/packages" ]
+    [ -f "${HOME}/custom/keep" ]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+}
+
+@test "install-latest-dotnet removes the NuGet caches under XDG_CACHE_HOME and XDG_DATA_HOME" {
+    seed_previous_dotnet_install
+    mkdir -p "${HOME}/xdg-cache/NuGetPackages/p" "${HOME}/xdg-data/NuGet/http-cache/p" "${HOME}/xdg-data/NuGet/v3-cache/p"
+
+    run_install_latest_dotnet XDG_CACHE_HOME="${HOME}/xdg-cache" XDG_DATA_HOME="${HOME}/xdg-data"
+
+    [ "${status}" -eq 0 ]
+    [ ! -e "${HOME}/xdg-cache/NuGetPackages" ]
+    [ ! -e "${HOME}/xdg-data/NuGet/http-cache" ]
+    [ ! -e "${HOME}/xdg-data/NuGet/v3-cache" ]
+    [ -d "${HOME}/xdg-data/NuGet" ]
+}
+
+@test "install-latest-dotnet treats an empty NUGET_PACKAGES as unset, as NuGet does" {
+    seed_previous_dotnet_install
+    seed_nuget_caches
+
+    run_install_latest_dotnet NUGET_PACKAGES=
+
+    [ "${status}" -eq 0 ]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+}
+
+@test "install-latest-dotnet clears every NuGet cache with the live dotnet once the folders it reports pass the guard, then removes the folders" {
+    seed_previous_dotnet_install_with_nuget
+    seed_nuget_caches
+
+    run_install_latest_dotnet
+
+    [ "${status}" -eq 0 ]
+    assert_fake_called '^previous-dotnet nuget locals global-packages --list DOTNET_ROOT=unset fd9=closed$'
+    assert_fake_called '^previous-dotnet nuget locals http-cache --list DOTNET_ROOT=unset fd9=closed$'
+    assert_fake_called '^previous-dotnet nuget locals all --clear DOTNET_ROOT=unset fd9=closed$'
+    [ "$(grep -c 'nuget locals all --clear' "${FAKE_BIN_LOG}")" -eq 1 ]
+    # One clear of everything, not one per cache.
+    refute_fake_called 'nuget locals (global-packages|http-cache|temp|plugins-cache) --clear'
+    refute_fake_called 'fd9=open'
+    [[ "${output}" != *"Not clearing the NuGet caches with"* ]]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+    # The dotnet the tar fake makes logs as plain "dotnet", so this is the
+    # only one that ran nuget locals.
+    refute_fake_called '^dotnet nuget '
+}
+
+@test "install-latest-dotnet still removes the NuGet cache folders and installs when the live dotnet cannot clear them" {
+    seed_previous_dotnet_install_with_nuget
+    seed_nuget_caches
+
+    run_install_latest_dotnet FAKE_DOTNET_NUGET_CLEAR_FAIL=1
+
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Could not clear the NuGet caches with ${DOTNET_TEST_INSTALL_ROOT}/dotnet/dotnet"* ]]
+    assert_fake_called 'nuget locals all --clear'
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+    [ "$(readlink "${DOTNET_TEST_INSTALL_ROOT}/dotnet")" = "${DOTNET_TEST_NEW_INSTALL}" ]
+}
+
+@test "install-latest-dotnet warns and carries on installing when a NuGet cache cannot be removed" {
+    setup_dotnet_install_fakes
+    fake_failing_tools rm
+    seed_nuget_caches
+    packages="$(realpath -m "${HOME}/.nuget/packages")"
+
+    run_install_latest_dotnet FAKE_TOOL_FAIL="^rm -rf -- ${packages}$"
+
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Could not remove the NuGet cache ${packages}"* ]]
+    [ -f "${packages}/some.package/file" ]
+    [ ! -e "${HOME}/.cache/NuGetPackages" ]
+    [ ! -e "${HOME}/.local/share/NuGet/http-cache" ]
+    [ ! -e "${HOME}/.local/share/NuGet/v3-cache" ]
+    [ "$(readlink "${DOTNET_TEST_INSTALL_ROOT}/dotnet")" = "${DOTNET_TEST_NEW_INSTALL}" ]
+    refute_fake_called '^sudo rm -rf -- '
+}
+
+@test "install-latest-dotnet refuses a NUGET_PACKAGES of /, HOME, outside HOME, a relative path or a folder holding NuGet.Config" {
+    local outside="${BATS_TEST_TMPDIR}/outside"
+    local value
+    for value in / "${HOME}" "${HOME}/" "${HOME}/." "${HOME}/../outside" "${outside}" \
+        "${HOME}/.nuget" "${HOME}/.nuget/NuGet" "${HOME}/.nuget/NuGet/packages" relative/packages; do
+        rm -rf "${DOTNET_TEST_INSTALL_ROOT:-${BATS_TEST_TMPDIR}/share}"
+        seed_previous_dotnet_install_with_nuget
+        seed_nuget_caches
+        mkdir -p "${outside}/some.package"
+        echo keep > "${HOME}/keep"
+
+        # Stops at the free-space check, just after the caches are cleared,
+        # as the rest of the install has nothing to show here and a whole
+        # run for each value would make this file too slow.
+        run_install_latest_dotnet NUGET_PACKAGES="${value}" FAKE_DF_AVAILABLE_KB=1024
+
+        [ "${status}" -eq 1 ]
+        [[ "${output}" == *"Only 1 MB free on "* ]]
+        [[ "${output}" == *"Not clearing the NuGet cache ${value}"* ]]
+        [ -d "${outside}/some.package" ]
+        [ -f "${HOME}/keep" ]
+        assert_nuget_config_kept
+        # NuGet would have emptied it too, so the live dotnet is not asked
+        # to clear anything.
+        [[ "${output}" == *"Not clearing the NuGet caches with "* ]]
+        refute_fake_called 'nuget locals [a-z-]+ --clear'
+        # The other caches still go.
+        [ ! -e "${HOME}/.nuget/packages" ]
+        [ ! -e "${HOME}/.local/share/NuGet/http-cache" ]
+    done
+}
+
+@test "install-latest-dotnet refuses an XDG_CACHE_HOME or XDG_DATA_HOME outside HOME" {
+    seed_previous_dotnet_install_with_nuget
+    outside="${BATS_TEST_TMPDIR}/outside"
+    mkdir -p "${outside}/NuGetPackages/p" "${outside}/NuGet/http-cache/p" "${outside}/NuGet/v3-cache/p"
+
+    run_install_latest_dotnet XDG_CACHE_HOME="${outside}" XDG_DATA_HOME="${outside}"
+
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Not clearing the NuGet cache ${outside}/NuGetPackages: it is outside"* ]]
+    [[ "${output}" == *"Not clearing the NuGet cache ${outside}/NuGet/http-cache: it is outside"* ]]
+    [[ "${output}" == *"Not clearing the NuGet cache ${outside}/NuGet/v3-cache: it is outside"* ]]
+    [ -d "${outside}/NuGetPackages/p" ]
+    [ -d "${outside}/NuGet/http-cache/p" ]
+    [ -d "${outside}/NuGet/v3-cache/p" ]
+    [[ "${output}" == *"Not clearing the NuGet caches with "* ]]
+    refute_fake_called 'nuget locals [a-z-]+ --clear'
+}
+
+@test "install-latest-dotnet clears no NuGet cache when HOME is empty or /" {
+    local value
+    for value in "" /; do
+        rm -rf "${DOTNET_TEST_INSTALL_ROOT:-${BATS_TEST_TMPDIR}/share}"
+        seed_previous_dotnet_install_with_nuget
+
+        # Stops at the free-space check, just after the caches are cleared:
+        # see the test above.
+        run_install_latest_dotnet HOME="${value}" FAKE_DF_AVAILABLE_KB=1024
+
+        [ "${status}" -eq 1 ]
+        [[ "${output}" == *"Only 1 MB free on "* ]]
+        [[ "${output}" == *"is not a folder of its own"* ]]
+        [[ "${output}" != *"Removing the NuGet cache"* ]]
+        refute_fake_called 'nuget locals [a-z-]+ --clear'
+    done
+}
+
+@test "install-latest-dotnet clears no NuGet cache while another run holds the lock" {
+    seed_previous_dotnet_install_with_nuget
+    seed_nuget_caches
+
+    exec 8> "${DOTNET_TEST_LOCK_FILE}"
+    flock -n 8
+    run_install_latest_dotnet
+    exec 8>&-
+
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Another install-latest-dotnet run holds"* ]]
+    assert_nuget_caches_kept
+    assert_nuget_config_kept
+    refute_fake_called 'nuget locals'
+}
+
+@test "install-latest-dotnet clears the NuGet caches before the free-space check and any download" {
+    seed_previous_dotnet_install_with_nuget
+    seed_nuget_caches
+
+    # Stops at the free-space check, so the caches can only be gone if they
+    # were cleared before it.
+    run_install_latest_dotnet FAKE_DF_AVAILABLE_KB=1024
+
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Only 1 MB free on ${DOTNET_TEST_WORK_ROOT}"* ]]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+    assert_fake_called 'nuget locals all --clear'
+    refute_fake_called '^curl '
+}
+
+@test "install-latest-dotnet clears the NuGet caches with the live dotnet before it downloads" {
+    seed_previous_dotnet_install_with_nuget
+
+    run_install_latest_dotnet
+
+    [ "${status}" -eq 0 ]
+    clear_line="$(log_line_of '^previous-dotnet nuget locals all --clear ')"
+    curl_line="$(log_line_of '^curl ')"
+    [ -n "${clear_line}" ]
+    [ -n "${curl_line}" ]
+    [ "${clear_line}" -lt "${curl_line}" ]
+}
+
+@test "install-latest-dotnet skips the live dotnet's clear of every NuGet cache when NUGET_PACKAGES is refused, and still removes the other folders" {
+    seed_previous_dotnet_install_with_nuget
+    seed_nuget_caches
+    outside="${BATS_TEST_TMPDIR}/outside"
+    mkdir -p "${outside}/packages/some.package"
+
+    run_install_latest_dotnet NUGET_PACKAGES="${outside}/packages"
+
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Not clearing the NuGet cache ${outside}/packages"* ]]
+    [[ "${output}" == *"Not clearing the NuGet caches with ${DOTNET_TEST_INSTALL_ROOT}/dotnet/dotnet"* ]]
+    assert_fake_called 'nuget locals global-packages --list'
+    refute_fake_called 'nuget locals all --clear'
+    refute_fake_called 'nuget locals [a-z-]+ --clear'
+    [ -d "${outside}/packages/some.package" ]
+    assert_nuget_caches_cleared
+    assert_nuget_config_kept
+    [ "$(readlink "${DOTNET_TEST_INSTALL_ROOT}/dotnet")" = "${DOTNET_TEST_NEW_INSTALL}" ]
 }
