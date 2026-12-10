@@ -282,6 +282,132 @@ prune_old_installs() {
         done
 }
 
+# Prints the NuGet cache folder given, resolved, when clear_nuget_caches may
+# clear it; otherwise warns, naming it, and fails. Resolved with realpath -m
+# first, so a "..", a doubled slash or a link cannot take the removal
+# somewhere these checks did not look; -m because most of the folders will
+# not be there. Only folders inside the home folder of the account running
+# this are cleared, which keeps a bad NUGET_PACKAGES, XDG_CACHE_HOME or
+# XDG_DATA_HOME from naming /, the home folder itself or another account's
+# files. ~/.nuget and ~/.nuget/NuGet are refused too, as the latter holds the
+# user-wide NuGet.Config.
+# args:
+# home - $1 (the home folder, already resolved)
+# cache_dir - $2
+nuget_cache_dir_to_clear() {
+    local home="$1"
+    local cache_dir="$2"
+    local resolved
+
+    case "$home" in
+        '' | /)
+            warn "Not clearing the NuGet cache ${cache_dir:-(empty path)}: the home folder (${HOME:-empty}) is not a folder of its own"
+            return 1
+            ;;
+    esac
+
+    case "$cache_dir" in
+        '')
+            warn "Not clearing a NuGet cache with an empty path"
+            return 1
+            ;;
+        /*) ;;
+        *)
+            warn "Not clearing the NuGet cache $cache_dir: it is not an absolute path"
+            return 1
+            ;;
+    esac
+
+    resolved="$(realpath -m -- "$cache_dir")" || resolved=""
+
+    # Quoted, so the patterns match the home folder literally, even when its
+    # name holds a glob character.
+    case "$resolved" in
+        '' | / | "$home")
+            warn "Not clearing the NuGet cache $cache_dir: it is /, the home folder or could not be resolved"
+            return 1
+            ;;
+        "$home/.nuget" | "$home/.nuget/NuGet" | "$home/.nuget/NuGet/"*)
+            warn "Not clearing the NuGet cache $cache_dir: it holds the user-wide NuGet.Config"
+            return 1
+            ;;
+        "$home/"*) ;;
+        *)
+            warn "Not clearing the NuGet cache $cache_dir: it is outside $home"
+            return 1
+            ;;
+    esac
+
+    printf '%s\n' "$resolved"
+}
+
+# Packages and version listings cached under an older SDK, or from a feed that
+# has since changed what it serves, would otherwise go on being used by every
+# restore after the install, so the NuGet caches of the account running this
+# are cleared. Run once the lock is held, so a run that stops because another
+# holds it clears nothing, and before the free-space check, so the space freed
+# counts. Other accounts' caches are left alone, and nothing here runs as
+# root. A cache left behind does not stop the install, so a failure only
+# warns.
+clear_nuget_caches() {
+    local home
+    local cache_home="${XDG_CACHE_HOME:-$HOME/.cache}"
+    local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+    local nuget_cache_type
+    local nuget_clear_all
+    local listed_dir
+    local cache_dir
+
+    home="$(realpath -m -- "$HOME" 2>/dev/null)" || home=""
+
+    # The live dotnet, when there is one, clears every NuGet cache with
+    # "nuget locals all --clear": the global packages folder and the HTTP cache
+    # wherever NuGet's own configuration puts them, which can be somewhere the
+    # fixed list below does not name, as well as its temp folder and plugins
+    # cache. NuGet would empty whatever a bad NUGET_PACKAGES names, so the
+    # global packages folder and the HTTP cache it reports are first checked
+    # as the folders below are, and only when every one passes does it clear
+    # them; otherwise it is skipped with a warning and the folders below are
+    # removed by hand all the same, as they are on a first install, when there
+    # is no dotnet, or when the clear fails.
+    # DOTNET_ROOT is cleared and the lock is not passed on, for the reasons
+    # given above LISTED_SDKS below.
+    if [ -x "$DOTNET" ]; then
+        nuget_clear_all=1
+        for nuget_cache_type in global-packages http-cache; do
+            listed_dir="$(env -u DOTNET_ROOT "$DOTNET" nuget locals "$nuget_cache_type" --list 9<&- | sed -n "s|^$nuget_cache_type: ||p")" || listed_dir=""
+            if [ -z "$listed_dir" ]; then
+                warn "Could not find the NuGet $nuget_cache_type cache with $DOTNET"
+                nuget_clear_all=""
+            elif ! nuget_cache_dir_to_clear "$home" "$listed_dir" > /dev/null; then
+                nuget_clear_all=""
+            fi
+        done
+        if [ -n "$nuget_clear_all" ]; then
+            env -u DOTNET_ROOT "$DOTNET" nuget locals all --clear 9<&- || warn "Could not clear the NuGet caches with $DOTNET"
+        else
+            warn "Not clearing the NuGet caches with $DOTNET, as a folder it reports was refused or not found; removing the known cache folders only"
+        fi
+    fi
+
+    # The global packages folder ($NUGET_PACKAGES, or the XDG folder the shell
+    # environment points it at), NuGet's own default for it, then the HTTP
+    # cache and the older v3-cache beside it, so stale version listings go
+    # too. Exactly these folders: never ~/.nuget itself.
+    for cache_dir in \
+        "${NUGET_PACKAGES:-$cache_home/NuGetPackages}" \
+        "$cache_home/NuGetPackages" \
+        "$HOME/.nuget/packages" \
+        "$data_home/NuGet/http-cache" \
+        "$data_home/NuGet/v3-cache"; do
+        cache_dir="$(nuget_cache_dir_to_clear "$home" "$cache_dir")" || continue
+        if [ -e "$cache_dir" ] || [ -L "$cache_dir" ]; then
+            info "Removing the NuGet cache $cache_dir"
+            rm -rf -- "$cache_dir" || warn "Could not remove the NuGet cache $cache_dir"
+        fi
+    done
+}
+
 # Overridable so the tests can run the whole flow against folders of their
 # own; the defaults are the real locations.
 DOTNET_INSTALL_ROOT="${DOTNET_INSTALL_ROOT:-/usr/share}"
@@ -353,6 +479,8 @@ trap 'exit 1' INT TERM HUP
 # first and then replacing the install it has just made.
 exec 9<"$LOCK_FILE" || die "Could not open $LOCK_FILE"
 flock -n 9 || die "Another install-latest-dotnet run holds $LOCK_FILE"
+
+clear_nuget_caches
 
 require_free_space
 
