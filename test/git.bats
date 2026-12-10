@@ -1041,6 +1041,60 @@ EOF
     [[ "${output}" == *"Not optimised: ${BATS_TEST_TMPDIR}/repos/repo-b"* ]]
 }
 
+# ── clean ──────────────────────────────────────────────────────────────────
+
+@test "clean dies on an unrecognised argument" {
+    run "${GIT_DIR_SCRIPTS}/clean" --bogus
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Unknown argument: --bogus"* ]]
+}
+
+@test "clean removes ignored files and directories from every repo found, keeping untracked files that are not ignored" {
+    local _repo
+    for _repo in repo-a repo-b; do
+        make_bare_remote_and_clone "${_repo}"
+        printf 'bin/\n*.log\n' > "${BATS_TEST_TMPDIR}/repos/${_repo}/.gitignore"
+        mkdir -p "${BATS_TEST_TMPDIR}/repos/${_repo}/bin/Release"
+        printf 'x\n' > "${BATS_TEST_TMPDIR}/repos/${_repo}/bin/Release/app.dll"
+        printf 'x\n' > "${BATS_TEST_TMPDIR}/repos/${_repo}/build.log"
+        printf 'x\n' > "${BATS_TEST_TMPDIR}/repos/${_repo}/notes.txt"
+    done
+    cd "${BATS_TEST_TMPDIR}/repos"
+    run "${GIT_DIR_SCRIPTS}/clean"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"2 repo(s) cleaned"* ]]
+    for _repo in repo-a repo-b; do
+        [ ! -e "${BATS_TEST_TMPDIR}/repos/${_repo}/bin" ]
+        [ ! -e "${BATS_TEST_TMPDIR}/repos/${_repo}/build.log" ]
+        [ -f "${BATS_TEST_TMPDIR}/repos/${_repo}/notes.txt" ]
+        [ -f "${BATS_TEST_TMPDIR}/repos/${_repo}/.gitignore" ]
+    done
+}
+
+@test "clean leaves repos under a .cache directory alone" {
+    make_bare_remote_and_clone .cache/repo-a
+    printf '*.log\n' > "${BATS_TEST_TMPDIR}/repos/.cache/repo-a/.gitignore"
+    printf 'x\n' > "${BATS_TEST_TMPDIR}/repos/.cache/repo-a/build.log"
+    make_bare_remote_and_clone repo-b
+    cd "${BATS_TEST_TMPDIR}/repos"
+    run "${GIT_DIR_SCRIPTS}/clean"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"1 repo(s) cleaned"* ]]
+    [ -f "${BATS_TEST_TMPDIR}/repos/.cache/repo-a/build.log" ]
+}
+
+@test "clean warns about a repo it cannot clean, goes on to the next, and exits non-zero" {
+    make_bare_remote_and_clone repo-a
+    make_bare_remote_and_clone repo-b
+    setup_failing_git "*/repo-a\\ clean*"
+    cd "${BATS_TEST_TMPDIR}/repos"
+    PATH="${BATS_TEST_TMPDIR}/failing-git-bin:${PATH}" run "${GIT_DIR_SCRIPTS}/clean"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Not cleaned: ${BATS_TEST_TMPDIR}/repos/repo-a"* ]]
+    [[ "${output}" == *"Done with"*"repo-b"* ]]
+    [[ "${output}" == *"One or more repositories could not be cleaned"* ]]
+}
+
 # ── rebase ───────────────────────────────────────────────────────────────────
 
 @test "rebase fetches, rebases onto origin/main, then pushes with --force-with-lease" {
