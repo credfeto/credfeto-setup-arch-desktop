@@ -1,0 +1,57 @@
+#!/bin/sh
+
+SCRIPTDIR="$(dirname "$(readlink -f "$0")")"
+BASEDIR="$(dirname "$(dirname "$(dirname "$SCRIPTDIR")")")"
+
+# shellcheck source=../../../lib/common disable=SC1091
+. "$BASEDIR/lib/common"
+
+[ "$#" -eq 0 ] || die "Unknown argument: $1"
+
+info "PWD: $(pwd)"
+
+# The same repo discovery as fetch: every repo under the current directory,
+# leaving out anything under a .cache directory.
+REPOS=$(find "$(pwd)"/* -name '*.git' -print | sed "s|/.git$||" | sort -u | grep -v '\.cache')
+
+# Newline-separated, so a repo path holding a space is kept whole.
+FAILED_REPOS=""
+CLEANED_COUNT=0
+
+# Best-effort over every repo, so one broken repo does not stop the rest being
+# cleaned. Fed from a here-doc rather than a pipe so the loop runs in this
+# shell and the totals are still set after it. -X removes only files git
+# ignores (build output, caches), never untracked work that is not ignored.
+# stdin is /dev/null so git cannot read the repo list the loop is reading.
+while IFS= read -r line
+do
+  [ -n "$line" ] || continue
+  CURRENT_DIR=$line
+
+  info "Cleaning ${CURRENT_DIR}..."
+
+  if git -C "$CURRENT_DIR" clean -f -d -X </dev/null; then
+    CLEANED_COUNT=$((CLEANED_COUNT + 1))
+    success "Done with ${CURRENT_DIR}"
+  else
+    warn "Could not clean ${CURRENT_DIR}"
+    FAILED_REPOS="${FAILED_REPOS}${CURRENT_DIR}
+"
+  fi
+done <<REPOS_EOF
+$REPOS
+REPOS_EOF
+
+info "${CLEANED_COUNT} repo(s) cleaned"
+
+[ -z "$FAILED_REPOS" ] && exit 0
+
+while IFS= read -r FAILED_REPO
+do
+  [ -n "$FAILED_REPO" ] || continue
+  warn "Not cleaned: ${FAILED_REPO}"
+done <<FAILED_EOF
+$FAILED_REPOS
+FAILED_EOF
+
+die "One or more repositories could not be cleaned"

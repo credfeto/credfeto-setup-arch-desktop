@@ -13,6 +13,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Security
 - Desktop IPv6 uses stable-privacy addresses (NetworkManager), not MAC-based EUI-64
 ### Added
+- git clean script: runs git clean -f -d -X in every repo under the current folder, like fetch
 - Added .ai-instructions and ai/local/index.md from cs-template standard
 - Local firejail override for shellcheck allowing bats/pre-commit fixtures in /run/user/<uid>, /tmp
 - Render sshd 14_KeyServer.conf with the machine hostname at install for key server lookups
