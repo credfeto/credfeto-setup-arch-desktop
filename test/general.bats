@@ -579,3 +579,53 @@ TOOL_COUNT=$(( $(wc -w <<< "${ALL_TOOLS_IN_MANIFEST}") ))
     [[ "${output}" == *"Could not change to ${missing_home}"* ]]
     refute_fake_called '^dotnet '
 }
+
+# ── clear-nuget-cache ────────────────────────────────────────────────────────
+
+@test "clear-nuget-cache dies on an unrecognised argument" {
+    run "${GENERAL_DIR}/clear-nuget-cache" --bogus
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Unknown argument: --bogus"* ]]
+}
+
+@test "clear-nuget-cache empties every folder dotnet lists, including hidden files and paths with spaces, and skips missing ones" {
+    setup_fake_bin dotnet
+    mkdir -p "${HOME}/.nuget/packages/some.package/1.0.0" "${HOME}/http cache"
+    printf 'x\n' > "${HOME}/.nuget/packages/some.package/1.0.0/a.nupkg"
+    printf 'x\n' > "${HOME}/http cache/.hidden"
+    printf 'http-cache: %s\nglobal-packages: %s\ntemp: %s\n' \
+        "${HOME}/http cache" "${HOME}/.nuget/packages/" "${HOME}/missing" | seed_fake_output dotnet
+    run "${GENERAL_DIR}/clear-nuget-cache"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"2 NuGet local folder(s) emptied"* ]]
+    [ -d "${HOME}/.nuget/packages" ]
+    [ -z "$(ls -A "${HOME}/.nuget/packages")" ]
+    [ -d "${HOME}/http cache" ]
+    [ -z "$(ls -A "${HOME}/http cache")" ]
+    grep -q '^dotnet nuget locals all --list$' "${FAKE_BIN_LOG}"
+}
+
+@test "clear-nuget-cache refuses the home folder and the folder holding NuGet.Config, empties the rest, and exits non-zero" {
+    setup_fake_bin dotnet
+    mkdir -p "${HOME}/.nuget/NuGet" "${HOME}/.nuget/packages"
+    printf 'config\n' > "${HOME}/.nuget/NuGet/NuGet.Config"
+    printf 'x\n' > "${HOME}/keep.txt"
+    printf 'x\n' > "${HOME}/.nuget/packages/a.nupkg"
+    printf 'plugins-cache: %s\nhttp-cache: %s\nglobal-packages: %s\ntemp: relative/path\n' \
+        "${HOME}/.nuget/NuGet" "${HOME}/" "${HOME}/.nuget/packages" | seed_fake_output dotnet
+    run "${GENERAL_DIR}/clear-nuget-cache"
+    [ "${status}" -eq 1 ]
+    [ -f "${HOME}/.nuget/NuGet/NuGet.Config" ]
+    [ -f "${HOME}/keep.txt" ]
+    [ ! -e "${HOME}/.nuget/packages/a.nupkg" ]
+    [[ "${output}" == *"not an absolute path: relative/path"* ]]
+    [[ "${output}" == *"One or more NuGet local folders could not be emptied"* ]]
+}
+
+@test "clear-nuget-cache dies when dotnet cannot list the folders" {
+    setup_fake_bin dotnet
+    export FAKE_EXIT_dotnet=1
+    run "${GENERAL_DIR}/clear-nuget-cache"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Could not list the NuGet local folders"* ]]
+}

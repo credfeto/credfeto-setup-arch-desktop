@@ -1,0 +1,69 @@
+#!/bin/sh
+
+SCRIPTDIR="$(dirname "$(readlink -f "$0")")"
+BASEDIR="$(dirname "$(dirname "$(dirname "$SCRIPTDIR")")")"
+
+# shellcheck source=../../../lib/common disable=SC1091
+. "$BASEDIR/lib/common"
+
+# Empties every NuGet local folder dotnet reports (http-cache, global-packages,
+# temp, plugins-cache), so the next restore fetches everything from the feeds
+# as a fresh machine would. Each folder is emptied, not removed. A folder whose
+# path is empty, relative, /, the home folder, or holds the user-wide
+# NuGet.Config (~/.nuget, ~/.nuget/NuGet) is refused rather than emptied.
+
+[ "$#" -eq 0 ] || die "Unknown argument: $1"
+
+command -v dotnet > /dev/null 2>&1 || die "dotnet is not on PATH"
+
+LOCALS=$(dotnet nuget locals all --list) || die "Could not list the NuGet local folders"
+
+HOME_DIR=${HOME%/}
+FAILED=0
+EMPTIED=0
+
+while IFS= read -r LINE
+do
+    [ -n "$LINE" ] || continue
+    # Each line is "<name>: <path>"; the path may contain spaces.
+    NAME=${LINE%%: *}
+    [ "$NAME" != "$LINE" ] || continue
+    FOLDER=${LINE#*: }
+    FOLDER_TRIMMED=${FOLDER%/}
+
+    case "$FOLDER_TRIMMED" in
+        "" | "/")
+            warn "Not emptying $NAME: refused path '$FOLDER'"; FAILED=1; continue ;;
+        /*) ;;
+        *)
+            warn "Not emptying $NAME: not an absolute path: $FOLDER"; FAILED=1; continue ;;
+    esac
+
+    case "$FOLDER_TRIMMED" in
+        "$HOME_DIR" | "$HOME_DIR/.nuget" | "$HOME_DIR/.nuget/NuGet" | "$HOME_DIR/.nuget/NuGet/"*)
+            warn "Not emptying $NAME: $FOLDER is the home folder or holds the user-wide NuGet.Config"; FAILED=1; continue ;;
+    esac
+
+    if [ ! -d "$FOLDER" ]
+    then
+        info "Skipping $NAME: $FOLDER does not exist"
+        continue
+    fi
+
+    info "Emptying $NAME: $FOLDER"
+    if find "$FOLDER" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    then
+        EMPTIED=$((EMPTIED + 1))
+    else
+        warn "Could not empty $NAME: $FOLDER"
+        FAILED=1
+    fi
+done <<LIST
+$LOCALS
+LIST
+
+info "${EMPTIED} NuGet local folder(s) emptied"
+
+[ "$FAILED" = 0 ] || die "One or more NuGet local folders could not be emptied"
+
+success "NuGet local folders emptied"
