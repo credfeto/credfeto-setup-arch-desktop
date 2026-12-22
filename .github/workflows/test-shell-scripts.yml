@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  # @@required: main
+  # @@required: merge
   shell-tests:
     runs-on: ubuntu-latest
     # Backstop only: a job timeout cancels the run, which skips the report step.
