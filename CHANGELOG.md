@@ -129,6 +129,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - The rebase script now pushes with --force-with-lease instead of -f (#141)
 - Escape values interpolated into sed in the npm action and install.d/configure-pacman (#87)
 - buildtest - clean up publish output folder when interrupted or publish fails (#142)
+- Workflows tag required jobs `@@required: merge`, so branch-protection sync runs again
 ### Changed
 - Refactored install script into named functions for readability and easier future extraction
 - Split the monolithic install script into standalone install.d/ scripts sharing lib/common
