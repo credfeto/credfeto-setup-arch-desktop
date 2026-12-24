@@ -4,6 +4,8 @@ update() {
     if [ -f /usr/bin/topgrade ]; then
         # Update system packages - exclude things that are managed separately
         /usr/bin/topgrade -y \
+            --disable=claude \
+            --disable=claude_marketplace \
             --disable=containers \
             --disable=dotnet \
             --disable=jetbrains_aqua \
