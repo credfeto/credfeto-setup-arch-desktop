@@ -162,6 +162,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Bats tests no longer skip; missing prerequisites fail naming them and root guards use fakes
 - Bats suites pin git, locale, shell, XDG, Go and dotnet machine state, guarded by tests (#88)
 - Bats test suite runs faster: each file now finishes under 60s, with no fixed sleeps (#189)
+- Disable topgrade claude and claude marketplace steps
 ### Deprecated
 ### Removed
 - Removed unreferenced settings/sysctl/hetzner reference copies (nothing installed them)
