@@ -60,7 +60,7 @@ setup_run_dev_update_tree() {
     mkdir -p "${_root}/units/dev-update" "${_root}/settings/scripts/linux" "${_root}/lib"
     cp "${DEV_UPDATE_UNITS}/run-dev-update" "${CLONE_RUN_DEV_UPDATE}"
     cp "${REPO_DIR}/lib/common" "${CLONE_LIB_COMMON}"
-    cp -r "${REPO_DIR}/settings/bash.bashrc.d" "${CLONE_SECTIONS_DIR}"
+    cp -R "${REPO_DIR}/settings/bash.bashrc.d" "${CLONE_SECTIONS_DIR}"
     cat > "${_root}/settings/scripts/linux/dev-update" <<EOF
 #!/bin/sh
 {
