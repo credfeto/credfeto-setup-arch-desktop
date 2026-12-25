@@ -1,14 +1,17 @@
 # shellcheck shell=sh
 
+# Each symbol is the octal escapes of its UTF-8 bytes, which printf's %b
+# writes byte for byte, so no shell's multibyte handling under a non-UTF-8
+# locale such as C can add to or split them.
 _emit() {
     symbol="$1"
     color="$2"
     fd="$3"
     shift 3
     if [ -t "$fd" ]; then
-        printf '\n\033[%sm%s\033[0m %s\n' "$color" "$symbol" "$*" >&"$fd"
+        printf '\n\033[%sm%b\033[0m %s\n' "$color" "$symbol" "$*" >&"$fd"
     else
-        printf '\n%s %s\n' "$symbol" "$*" >&"$fd"
+        printf '\n%b %s\n' "$symbol" "$*" >&"$fd"
     fi
 }
 
@@ -19,7 +22,7 @@ _emit() {
 DIE_CLEANUP=""
 
 die() {
-    _emit '✗' 31 2 "$@"
+    _emit '\0342\0234\0227' 31 2 "$@"
     if [ -n "$DIE_CLEANUP" ]; then
         DIE_CLEANING_UP="$DIE_CLEANUP"
         DIE_CLEANUP=""
@@ -29,15 +32,15 @@ die() {
 }
 
 success() {
-    _emit '✓' 32 1 "$@"
+    _emit '\0342\0234\0223' 32 1 "$@"
 }
 
 warn() {
-    _emit '⚠' 33 2 "$@"
+    _emit '\0342\0232\0240' 33 2 "$@"
 }
 
 info() {
-    _emit '→' 32 1 "$@"
+    _emit '\0342\0206\0222' 32 1 "$@"
 }
 
 # Returns true (0) when running inside a Claude Code Bash-tool session.

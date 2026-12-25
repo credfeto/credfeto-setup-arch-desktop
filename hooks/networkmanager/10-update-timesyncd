@@ -5,11 +5,14 @@
 TIMESYNCD_CONF_DIR="${TIMESYNCD_CONF_DIR:-/etc/systemd/timesyncd.conf.d}"
 TIMESYNCD_SYSTEMCTL="${TIMESYNCD_SYSTEMCTL:-systemctl}"
 
+# The cross is the octal escapes of its UTF-8 bytes, which printf writes byte
+# for byte, so no shell's multibyte handling under a non-UTF-8 locale such as C
+# can add to or split them.
 die() {
 	if [ -t 2 ]; then
-		printf '\n\033[31m✗\033[0m %s\n' "$*" >&2
+		printf '\n\033[31m\342\234\227\033[0m %s\n' "$*" >&2
 	else
-		printf '\n✗ %s\n' "$*" >&2
+		printf '\n\342\234\227 %s\n' "$*" >&2
 	fi
 	exit 1
 }
