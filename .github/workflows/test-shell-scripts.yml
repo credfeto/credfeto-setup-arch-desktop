@@ -26,6 +26,7 @@ jobs:
       # Fetched by commit, so the content is pinned.
       NVM_COMMIT: "a885b885fef16fac4bc544188fb25e9e37ae83e8" # v0.40.8
 
+    # Sort order: execution order
     steps:
       - name: "Initialise Workspace"
         if: runner.environment == 'self-hosted'
@@ -87,6 +88,83 @@ jobs:
         run: |
           status=0
           timeout --kill-after=10 600 bats --recursive --formatter cat test/ | tee "${RUNNER_TEMP}/${BATS_RESULTS}" || status=$?
+          echo "exit-status=${status}" >> "${GITHUB_OUTPUT}"
+          exit "${status}"
+
+      - name: "Report shell test results"
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/report-bats-results
+        with:
+          results-file: "${{runner.temp}}/${{env.BATS_RESULTS}}"
+          bats-outcome: "${{steps.run-tests.outcome}}"
+          bats-exit-status: "${{steps.run-tests.outputs.exit-status}}"
+
+  # @@required: merge
+  shell-tests-arch-linux:
+    runs-on: ubuntu-latest
+    # Every machine these scripts set up runs Arch, so this job runs the suite
+    # under Arch's bash rather than the older one Ubuntu ships. The floating
+    # base tag is enough: Arch is a rolling release, and the full upgrade below
+    # brings whatever image date it names to the packages an installed machine
+    # has.
+    container:
+      image: "archlinux:base"
+    # Backstop only: a job timeout cancels the run, which skips the report step.
+    timeout-minutes: 20
+
+    env:
+      BATS_RESULTS: "bats-results.tap"
+      # The tests check what happens when a file cannot be read or written,
+      # which root always can, so they run as this account instead.
+      TEST_USER: "bats"
+
+    # Sort order: execution order
+    steps:
+      - name: "Install test tools"
+        shell: bash
+        # The keyring is upgraded first, as a package signed by a key newer than
+        # the image's keyring is otherwise refused; a mirror can fail now and
+        # then, so the install is tried more than once.
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          for attempt in 1 2 3; do
+            if pacman -Sy --noconfirm --needed archlinux-keyring \
+              && pacman -Syu --noconfirm --needed bash bash-completion bats dash diffutils git jq nvm perl shellcheck util-linux; then
+              exit 0
+            fi
+            echo "pacman failed on attempt ${attempt}"
+            sleep $((attempt * 15))
+          done
+          exit 1
+
+      - name: "Show shell version"
+        shell: bash
+        run: bash --version
+
+      - name: "Checkout Source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: "Create test user"
+        shell: bash
+        run: |
+          useradd --create-home "${TEST_USER}"
+          chown -R "${TEST_USER}:${TEST_USER}" "${GITHUB_WORKSPACE}"
+
+      - name: "Run shell tests"
+        id: run-tests
+        # Backstop only: timeout stops bats first so its exit status is recorded; a step timeout records none.
+        timeout-minutes: 11
+        shell: bash
+        # The cat formatter is TAP plus a "begin" line as each test starts, which names a test bats never finished.
+        run: |
+          status=0
+          timeout --kill-after=10 600 runuser -u "${TEST_USER}" -- env HOME="/home/${TEST_USER}" \
+            bats --recursive --formatter cat test/ | tee "${RUNNER_TEMP}/${BATS_RESULTS}" || status=$?
           echo "exit-status=${status}" >> "${GITHUB_OUTPUT}"
           exit "${status}"
 
