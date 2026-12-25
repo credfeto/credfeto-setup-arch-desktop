@@ -57,6 +57,25 @@ EOF
     [[ "${output}" == *"Pre-commit checks passed"* ]]
 }
 
+@test "pre-commit-check writes the UTF-8 bytes of its arrow and tick under the C locale" {
+    git init --quiet "${BATS_TEST_TMPDIR}/repo"
+    printf '#!/bin/sh\nexit 0\n' > "${BATS_TEST_TMPDIR}/repo/.git/hooks/pre-commit"
+    chmod +x "${BATS_TEST_TMPDIR}/repo/.git/hooks/pre-commit"
+    cd "${BATS_TEST_TMPDIR}/repo"
+    run sh -c '"$1" 2>&1 | od -An -v -tx1 | tr -d " \n"' sh "${PRE_COMMIT_CHECK}"
+    # The arrow before " Running" and the tick before " Pre".
+    [[ "${output}" == *e286922052756e* ]]
+    [[ "${output}" == *e29c9320507265* ]]
+}
+
+@test "pre-commit-check writes the UTF-8 bytes of its cross under the C locale" {
+    git init --quiet "${BATS_TEST_TMPDIR}/repo"
+    cd "${BATS_TEST_TMPDIR}/repo"
+    run sh -c '"$1" 2>&1 | od -An -v -tx1 | tr -d " \n"' sh "${PRE_COMMIT_CHECK}"
+    # The cross before " No".
+    [[ "${output}" == *e29c97204e6f* ]]
+}
+
 @test "pre-commit-check dies when the repo's hook fails" {
     git init --quiet "${BATS_TEST_TMPDIR}/repo"
     cat > "${BATS_TEST_TMPDIR}/repo/.git/hooks/pre-commit" <<'EOF'
