@@ -1129,7 +1129,7 @@ setup_harden_ssh_tree() {
     mkdir -p "${_root}/install.d" "${_root}/lib" "${_root}/settings"
     cp "${INSTALL_D}/harden-ssh" "${_root}/install.d/"
     cp "${REPO_DIR}/lib/common" "${_root}/lib/"
-    cp -r "${SSHD_SOURCE_DIR}" "${_root}/settings/"
+    cp -R "${SSHD_SOURCE_DIR}" "${_root}/settings/"
     git init --quiet "${_root}"
     git -C "${_root}" add -A
     printf '%s\n' "${_root}"

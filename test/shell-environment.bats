@@ -81,7 +81,7 @@ setup_shell_environment_tree() {
     mkdir -p "${_root}/install.d" "${_root}/lib" "${_root}/settings"
     cp "${SHELL_ENVIRONMENT}" "${_root}/install.d/"
     cp "${REPO_DIR}/lib/common" "${_root}/lib/"
-    cp -r "${REPO_DIR}/settings/shell-env" "${REPO_DIR}/settings/bash.bashrc.d" "${REPO_DIR}/settings/user-tmpfiles.d" "${_root}/settings/"
+    cp -R "${REPO_DIR}/settings/shell-env" "${REPO_DIR}/settings/bash.bashrc.d" "${REPO_DIR}/settings/user-tmpfiles.d" "${_root}/settings/"
     git init --quiet "${_root}"
     git -C "${_root}" add -A
     printf '%s\n' "${_root}"
