@@ -242,7 +242,12 @@ EOF
 # shell would set it. Leading VAR=value arguments are passed on to env.
 # Usage: run_install_latest_dotnet [<VAR=value> ...]
 run_install_latest_dotnet() {
-    run env DOTNET_INSTALL_ROOT="${DOTNET_TEST_INSTALL_ROOT}" DOTNET_WORK_ROOT="${DOTNET_TEST_WORK_ROOT}" \
+    # A non-interactive shell cannot trap a signal that was ignored when it
+    # started, and a run started over a non-interactive ssh, or under nohup,
+    # inherits INT or HUP ignored, so the script's own trap would never fire.
+    # perl restores the default dispositions before it execs the script.
+    run perl -e '$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV or die "exec: $!\n"' -- \
+        env DOTNET_INSTALL_ROOT="${DOTNET_TEST_INSTALL_ROOT}" DOTNET_WORK_ROOT="${DOTNET_TEST_WORK_ROOT}" \
         DOTNET_ROOT="${DOTNET_TEST_INSTALL_ROOT}/dotnet" "$@" "${DOTNET_TEST_SCRIPT_DIR}/install-latest-dotnet"
 }
 
@@ -702,6 +707,20 @@ DOTNET_TEST_SWITCH_OR_RESTORE='^mv -T [^ ]*/(dotnet\.tmp-link|dotnet-legacy-[^ ]
         run_install_latest_dotnet FAKE_SUDO_SIGNAL='^mkdir ' FAKE_SUDO_SIGNAL_NAME="${signal}"
         [ "${status}" -eq 1 ]
         assert_fake_called "^sudo mkdir .*/${DOTNET_TEST_NEW_INSTALL}$"
+        work_root_has_no_work_dir
+        assert_failed_run_left_previous_install
+    done
+}
+
+@test "install-latest-dotnet removes its work folder when interrupted by INT or HUP that its caller ignores" {
+    local signal
+    # As a run over a non-interactive ssh, or under nohup, inherits them.
+    trap '' INT HUP
+    for signal in INT HUP; do
+        seed_previous_dotnet_install
+
+        run_install_latest_dotnet FAKE_SUDO_SIGNAL='^mkdir ' FAKE_SUDO_SIGNAL_NAME="${signal}"
+        [ "${status}" -eq 1 ]
         work_root_has_no_work_dir
         assert_failed_run_left_previous_install
     done
