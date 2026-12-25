@@ -5,30 +5,32 @@
 # credfeto-setup-arch-desktop's own install.d/* scripts (DOCKER_INSTALLED and
 # other desktop-installer flags this script never used), copied in by mistake
 # and never actually deployed anywhere alongside it - die/info/success are
-# inlined here instead.
+# inlined here instead. Each symbol is the octal escapes of its UTF-8 bytes,
+# which printf's %b writes byte for byte, so no shell's multibyte handling
+# under a non-UTF-8 locale such as C can add to or split them.
 _emit() {
     fd=$1
     color=$2
     symbol=$3
     shift 3
     if [ -t "$fd" ]; then
-        printf '\n\033[%sm%s\033[0m %s\n' "$color" "$symbol" "$*"
+        printf '\n\033[%sm%b\033[0m %s\n' "$color" "$symbol" "$*"
     else
-        printf '\n%s %s\n' "$symbol" "$*"
+        printf '\n%b %s\n' "$symbol" "$*"
     fi
 }
 
 die() {
-    _emit 2 31 '✗' "$*" >&2
+    _emit 2 31 '\0342\0234\0227' "$*" >&2
     exit 1
 }
 
 success() {
-    _emit 1 32 '✓' "$*"
+    _emit 1 32 '\0342\0234\0223' "$*"
 }
 
 info() {
-    _emit 1 32 '→' "$*"
+    _emit 1 32 '\0342\0206\0222' "$*"
 }
 
 # Same check at every level: does <hooks-folder>/pre-commit exist and is it
