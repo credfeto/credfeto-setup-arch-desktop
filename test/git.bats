@@ -907,23 +907,26 @@ EOF
     mkdir -p "${_tmp}"
     # A codegraph that sends fetch SIGTERM part way through init, as a Ctrl-C
     # during a slow init would. Init runs in a subshell, which the shell may or
-    # may not fork, so fetch is found by walking up the parent chain to the
-    # process running the fetch script.
+    # may not fork: dash runs codegraph straight from fetch, but bash (/bin/sh
+    # on Arch) forks a subshell that keeps fetch's command line, and signalling
+    # that would only fail the init. So the whole parent chain is walked and
+    # the outermost process running the fetch script is the one signalled.
     replace_fake codegraph <<'EOF'
 #!/bin/sh
 printf 'codegraph %s (in %s)\n' "$*" "$(pwd)" >> "${FAKE_BIN_LOG}"
 mkdir -p .codegraph
 : > .codegraph/partial
+_fetch_pid=""
 _pid=${PPID}
 while [ "${_pid}" -gt 1 ]; do
     case "$(tr '\0' ' ' < "/proc/${_pid}/cmdline")" in
         *"/git/fetch"*)
-            kill -TERM "${_pid}"
-            break
+            _fetch_pid=${_pid}
             ;;
     esac
     _pid=$(awk '/^PPid:/ { print $2 }' "/proc/${_pid}/status")
 done
+[ -n "${_fetch_pid}" ] && kill -TERM "${_fetch_pid}"
 exit 143
 EOF
     cd "${BATS_TEST_TMPDIR}/repos"
