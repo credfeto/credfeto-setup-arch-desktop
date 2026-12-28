@@ -907,28 +907,22 @@ EOF
     mkdir -p "${_tmp}"
     # A codegraph that sends fetch SIGTERM part way through init, as a Ctrl-C
     # during a slow init would. Init runs in a subshell, which the shell may or
-    # may not fork, so fetch is found by walking up the parent chain to the
-    # process running the fetch script.
+    # may not fork, and a forked one keeps fetch's command line, so the fake
+    # cannot tell which of its parents is fetch. The wrapper that runs fetch
+    # records its own pid and then execs fetch, which keeps that pid, so the
+    # fake signals the pid it recorded.
+    export FETCH_PID_FILE="${BATS_TEST_TMPDIR}/fetch.pid"
     replace_fake codegraph <<'EOF'
 #!/bin/sh
 printf 'codegraph %s (in %s)\n' "$*" "$(pwd)" >> "${FAKE_BIN_LOG}"
 mkdir -p .codegraph
 : > .codegraph/partial
-_pid=${PPID}
-while [ "${_pid}" -gt 1 ]; do
-    case "$(tr '\0' ' ' < "/proc/${_pid}/cmdline")" in
-        *"/git/fetch"*)
-            kill -TERM "${_pid}"
-            break
-            ;;
-    esac
-    _pid=$(awk '/^PPid:/ { print $2 }' "/proc/${_pid}/status")
-done
+kill -TERM "$(cat "${FETCH_PID_FILE}")"
 exit 143
 EOF
     cd "${BATS_TEST_TMPDIR}/repos"
 
-    TMPDIR="${_tmp}" run "${GIT_DIR_SCRIPTS}/fetch"
+    TMPDIR="${_tmp}" run sh -c 'echo "$$" > "${FETCH_PID_FILE}"; exec "$1"' sh "${GIT_DIR_SCRIPTS}/fetch"
     [ "${status}" -ne 0 ]
     [[ "${output}" != *"repo(s) fetched"* ]]
     assert_fake_called '^codegraph init '

@@ -151,6 +151,14 @@ EOF
     refute_fake_called '^systemctl '
 }
 
+@test "10-update-timesyncd writes the UTF-8 bytes of its failure cross under the C locale" {
+    : > "${TIMESYNCD_CONF_DIR}"
+    export CONNECTION_UUID="${UUID}" DHCP4_NTP_SERVERS="10.0.0.1"
+    run sh -c '"$1" eth0 up 2>&1 >/dev/null | od -An -v -tx1 | tr -d " \n"' sh "${TIMESYNCD_HOOK}"
+    # A newline, the cross, a space, then "Failed", after whatever mkdir wrote.
+    [[ "${output}" == *0ae29c97204661696c6564* ]]
+}
+
 @test "10-update-timesyncd up fails when timesyncd cannot be restarted" {
     run_timesyncd_hook CONNECTION_UUID="${UUID}" DHCP4_NTP_SERVERS="10.0.0.1" FAKE_EXIT_systemctl=1 up
     [ "${status}" -ne 0 ]
