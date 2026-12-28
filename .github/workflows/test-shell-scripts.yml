@@ -130,7 +130,7 @@ jobs:
           pacman-key --populate archlinux
           for attempt in 1 2 3; do
             if pacman -Sy --noconfirm --needed archlinux-keyring \
-              && pacman -Syu --noconfirm --needed bash bash-completion bats dash diffutils git jq nvm perl shellcheck util-linux; then
+              && pacman -Syu --noconfirm --needed bash bash-completion bats dash diffutils git jq nodejs nvm perl shellcheck util-linux; then
               exit 0
             fi
             echo "pacman failed on attempt ${attempt}"
