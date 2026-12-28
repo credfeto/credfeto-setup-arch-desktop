@@ -82,8 +82,8 @@ setup_dev_install_fixture() {
     # plus only the tools the scripts need before the dotnet check.
     local _minbin="${BATS_TEST_TMPDIR}/minbin"
     mkdir -p "${_minbin}"
-    ln -s "$(which dirname)" "${_minbin}/dirname"
-    ln -s "$(which readlink)" "${_minbin}/readlink"
+    ln -s "$(command -v dirname)" "${_minbin}/dirname"
+    ln -s "$(command -v readlink)" "${_minbin}/readlink"
 
     run env PATH="${FAKE_BIN_DIR}:${_minbin}" "${LINUX_DIR}/dev-install"
     [ "${status}" -eq 1 ]
